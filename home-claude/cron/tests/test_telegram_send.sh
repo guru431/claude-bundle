@@ -18,15 +18,16 @@ trap 'rm -rf "$TMP"' EXIT
 
 fail() { echo "FAIL: $1"; exit 1; }
 
-# A curl stub that keeps the JSON body it was asked to POST and answers the way
-# the Bot API does: body, then the HTTP code on its own last line (curl -w).
+# A curl stub that captures the POST and emits a receipt and write-out metrics.
 mkdir -p "$TMP/bin" "$TMP/captured"
 cat > "$TMP/bin/curl" <<'STUB'
 #!/bin/bash
 body=""
+output=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --data-binary) body="$2"; shift 2 ;;
+        --output) output="$2"; shift 2 ;;
         *) shift ;;
     esac
 done
@@ -34,7 +35,8 @@ cat > /dev/null            # drain the -K config handed to us on stdin
 if [ -n "$body" ]; then
     cp "${body#@}" "$CAPTURE_DIR/$(basename "${body#@}")"
 fi
-printf '{"ok":true}\n200'
+printf '{"ok":true}' > "$output" || exit 1
+printf '200 10'
 STUB
 chmod +x "$TMP/bin/curl"
 
@@ -107,20 +109,29 @@ for rc in 1 0; do
 done
 
 # --- Case 4: retries — only what certainly did not arrive, spread out in time ---
-# A stub that answers from a script of responses, one per call (`-w` prints
-# `<code> <size_upload>` on the last line). TELEGRAM_RETRY_GAPS=0 keeps it fast.
+# Each stub answer is curl exit code | write-out metadata | response body.
+# TELEGRAM_RETRY_GAPS=0 keeps the cases fast.
 mkdir -p "$TMP/rbin"
 cat > "$TMP/rbin/curl" <<'STUB'
 #!/bin/bash
+output=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --output ]; then
+        output="$2"
+        break
+    fi
+    shift
+done
 cat > /dev/null
 n=$(($(cat "$CALLS" 2>/dev/null || echo 0) + 1))
 echo "$n" > "$CALLS"
 line=$(sed -n "${n}p" "$ANSWERS")
-[ -n "$line" ] || line="200 10"
-case "$line" in
-    "200 "*) printf '{"ok":true}\n%s' "$line" ;;
-    *) echo "curl: (28) stub failure" >&2; printf '\n%s' "$line" ;;
-esac
+[ -n "$line" ] || line='0|200 10|{"ok":true}'
+IFS='|' read -r rc transfer body <<< "$line"
+[ "$rc" = 0 ] || echo "curl: ($rc) stub failure" >&2
+printf '%s' "$body" > "$output" || exit 1
+printf '%s' "$transfer"
+exit "$rc"
 STUB
 chmod +x "$TMP/rbin/curl"
 export CALLS="$TMP/calls"
@@ -130,22 +141,38 @@ retry_case() {   # retry_case <answers, one per line> <want calls> <want rc> <la
     printf '%s\n' "$1" > "$ANSWERS"
     rm -f "$CALLS"
     PATH="$TMP/rbin:$PATH" TELEGRAM_RETRY_GAPS="0 0" bash "$SCRIPT" "retry probe" \
-        > /dev/null 2> "$TMP/stderr"
+        > "$TMP/stdout" 2> "$TMP/stderr"
     rc=$?
     calls=$(cat "$CALLS")
     [ "$calls" -eq "$2" ] || fail "$4: expected $2 call(s), got $calls"
     [ "$rc" -eq "$3" ] || fail "$4: expected exit $3, got $rc"
+    if [ "$rc" -ne 0 ] && [ -s "$TMP/stdout" ]; then
+        fail "$4: printed a receipt as though delivery succeeded"
+    fi
 }
-retry_case "000 0" 2 0 "nothing left the machine (connect failed) — retried"
-retry_case "503 120" 2 0 "a 5xx — retried"
-retry_case "000 120" 1 1 "the body went out, no answer — NOT retried (would post twice)"
-retry_case "400 120" 1 1 "a refusal on the merits — not retried"
-retry_case "$(printf '000 0\n000 0\n000 0')" 3 1 "the schedule ends — exit 1"
+retry_case '7|000 0|' 2 0 "connection failed before upload — retried"
+retry_case '0|503 120|{"ok": false}' 2 0 "explicit API 5xx rejection — retried"
+retry_case '28|000 120|' 1 1 "timed out after upload — one attempt"
+retry_case '0|400 120|{"ok":false}' 1 1 "API refusal — one attempt"
+retry_case '0|200 120|' 1 1 "empty HTTP 200 response — one attempt"
+retry_case '1||' 1 1 "missing curl metadata — one attempt"
+retry_case '0|200 120|<html>Error for stub-token</html>' 1 1 "non-JSON HTTP 200 — one attempt"
+grep -qF '***TOKEN***' "$TMP/stderr" || fail "the response diagnostic did not mask the token"
+retry_case '0|200 120|{"ok": true' 1 1 "truncated JSON — one attempt"
+retry_case '0|200 120|{"ok": false}' 1 1 "JSON rejection with whitespace — one attempt"
+retry_case '0|200 120|{"ok": 1}' 1 1 "numeric ok — one attempt"
+retry_case '0|200 120|{"result":{"ok":true}}' 1 1 "missing top-level ok — one attempt"
+retry_case '0|200 120|{"ok": false, "ok": true}' 1 1 "conflicting ok fields — one attempt"
+retry_case '0|200 120|{"ok": true, "result": NaN}' 1 1 "invalid JSON constant — one attempt"
+retry_case '0|200 120|{ "ok": true, "result":{"ok":false} }' 1 0 "top-level ok confirms delivery"
+retry_case '18|200 120|{"ok":true}' 1 1 "incomplete transfer with HTTP 200 — one attempt"
+retry_case '0|504 120|<html>Gateway timeout</html>' 1 1 "ambiguous 5xx after upload — one attempt"
+retry_case "$(printf '28|000 0|\n28|000 0|\n28|000 0|')" 3 1 "the retry schedule ends"
 grep -qF 'curl: (28)' "$TMP/stderr" || fail "curl's own error is not in the report"
 
 # --- Case 5: a schedule that is not numbers is not globbed into one ---
 # Split unquoted, `*` became the names of the files in the working directory.
-printf '%s\n' "200 10" > "$ANSWERS"
+printf '%s\n' '0|200 10|{"ok":true}' > "$ANSWERS"
 rm -f "$CALLS"
 long=$(printf 'glob probe %.0s' $(seq 1 900))     # ~10k chars: several parts
 (cd "$TMP" && PATH="$TMP/rbin:$PATH" TELEGRAM_RETRY_GAPS='*' bash "$SCRIPT" "$long" \

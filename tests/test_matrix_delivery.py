@@ -123,8 +123,18 @@ def test_shell_sender_and_replay_use_same_destination_and_transaction(cron_copy,
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     curl = bin_dir / "curl"
-    curl.write_text('#!/bin/bash\ncat >/dev/null\nprintf \'{"ok":true}\\n%s 10\' "${TG_CODE:-200}"\n',
-                    encoding="utf-8", newline="\n")
+    curl.write_text('''#!/bin/bash
+cat >/dev/null
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = --output ]; then
+        printf '{"ok":true}' > "$2" || exit 1
+        printf '%s 10' "${TG_CODE:-200}"
+        exit 0
+    fi
+    shift
+done
+exit 1
+''', encoding="utf-8", newline="\n")
     curl.chmod(0o755)
     env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], PYTHON=sys.executable,
                TELEGRAM_BOT_TOKEN="stub-telegram-token", TELEGRAM_CHAT_ID="1", TELEGRAM_RETRY_GAPS="",

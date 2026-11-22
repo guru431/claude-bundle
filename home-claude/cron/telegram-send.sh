@@ -115,6 +115,34 @@ case "$GAPS" in
         GAPS="30,90" ;;
 esac
 
+# A receipt is a UTF-8 JSON object with one unambiguous, boolean ok field.
+# Parse the file directly so Bash cannot discard invalid bytes before validation.
+receipt_has_ok() {
+    "$PYTHON" -c '
+import json
+import sys
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+def reject_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
+
+try:
+    receipt = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                         object_pairs_hook=unique_object, parse_constant=reject_constant)
+except (ValueError, OSError, RecursionError):
+    sys.exit(1)
+
+expected = sys.argv[1] == "true"
+sys.exit(0 if isinstance(receipt, dict) and receipt.get("ok") is expected else 1)
+' "$2" < "$1"
+}
+
+RECEIPT="$PARTS_DIR/receipt.json"
 status=0
 for part in "$PARTS_DIR"/part*.json; do
     [ -f "$part" ] || continue
@@ -122,20 +150,17 @@ for part in "$PARTS_DIR"/part*.json; do
     # token never appears in the process arg list (ps / tasklist) or shell history.
     # Telegram Bot API only accepts the token in the URL path (no header auth),
     # so keeping the URL out of argv is the way to hide it.
-    # Capture the response and HTTP code: a 200 with body {"ok":false} (or any
-    # non-200) would otherwise vanish silently — the worst failure mode for an
-    # alert channel. -w appends the HTTP code on its own last line.
+    # Keep the response bytes and curl's transfer metrics separate.
     #
     # Timeouts are mandatory here. In session 0 there is no terminal and no user
     # to notice: a curl with no --max-time can hang on a black-holed connection
     # until Task Scheduler's own timeout, which for the tasks that call this is
     # measured in hours, and the monitor reads "still running" as OK.
     #
-    # No --retry: sendMessage is a POST and is NOT idempotent. curl counts an
+    # Disable curl's retries: sendMessage is a POST and is NOT idempotent. curl counts an
     # operation timeout among its transient errors, so a request that reached
     # Telegram but whose reply missed --max-time 30 was posted a second time —
-    # the message went out twice. --retry-connrefused is gone with it: it is a
-    # modifier of --retry and does nothing on its own.
+    # the message went out twice.
     #
     # The retries this script does make are SPREAD OUT IN TIME, and only for a
     # message that certainly did not arrive. A machine's outbound link that
@@ -146,43 +171,37 @@ for part in "$PARTS_DIR"/part*.json; do
     # empty = one attempt). cron/lib/notify.py sizes its wait from the same
     # variable.
     #
-    # curl's stderr goes to its own file, not `2>&1`: the Windows CRT flushes it
-    # AFTER stdout, so `curl: (28) …` landed on the last line where the HTTP code
-    # belongs, and the retry never recognized the very failure it is for.
+    # curl's stderr goes to its own file to keep stdout limited to -w metrics.
     # (GAPS is read and checked above the loop.)
     ATTEMPT=0
     for gap in ${GAPS//,/ } ""; do
         ATTEMPT=$((ATTEMPT + 1))
-        RESPONSE=$(curl -sS --connect-timeout 10 --max-time 30 -X POST \
+        : > "$RECEIPT" || exit 1
+        TRANSFER=$(curl -sS --retry 0 --connect-timeout 10 --max-time 30 -X POST \
           -H "Content-Type: application/json; charset=utf-8" \
           --data-binary "@$part" \
-          -w '\n%{http_code} %{size_upload}' \
+          --output "$RECEIPT" -w '%{http_code} %{size_upload}' \
           -K - <<CURL_CFG 2>"$PARTS_DIR/curl.err"
 url = "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage"
 CURL_CFG
 )
-        # The -w line: `<http code> <bytes of the body sent>`.
-        LAST=$(printf '%s' "$RESPONSE" | tail -n1)
-        CODE_NOW=${LAST%% *}
-        SENT_NOW=${LAST##* }
-        # Retry ONLY what certainly was not delivered: a 5xx, or no answer while
-        # the request body never left (DNS, connection refused, connect timeout —
-        # size_upload=0). No answer after the body went out (an operation timeout,
-        # a reset while reading) is not retried: Telegram may have taken it, and a
-        # retry would post it twice. A refusal on the merits — 400 "chat not
-        # found", 403 "bot was blocked", 429 — is not cured by repeating it.
-        case "$CODE_NOW" in
-            200) break ;;
-            5??) : ;;
-            000|"") [ "${SENT_NOW:-0}" = "0" ] || break ;;
+        CURL_RC=$?
+        HTTP_CODE=${TRANSFER%% *}
+        # Retry a failed transfer with no response and a measured zero upload,
+        # or a 5xx before upload or with an explicit Bot API rejection. A gateway
+        # error or an incomplete response after upload may conceal a delivery.
+        case "$TRANSFER" in
+            '000 0') [ "$CURL_RC" -ne 0 ] || break ;;
+            5[0-9][0-9]' 0') : ;;
+            5[0-9][0-9]' '*)
+                [ "$CURL_RC" -eq 0 ] && receipt_has_ok "$RECEIPT" false || break ;;
             *) break ;;
         esac
         [ -n "$gap" ] || break
-        echo "telegram-send: attempt $ATTEMPT failed (HTTP ${CODE_NOW:-no answer}), retrying in ${gap}s" >&2
+        echo "telegram-send: attempt $ATTEMPT failed (HTTP $HTTP_CODE), retrying in ${gap}s" >&2
         sleep "$gap"
     done
-    HTTP_CODE="$CODE_NOW"
-    BODY=$(printf '%s' "$RESPONSE" | sed '$d')
+    BODY=$(cat "$RECEIPT")
     CURL_ERR=$(cat "$PARTS_DIR/curl.err" 2>/dev/null)
     # Mask the bot token before anything is printed. Keeping it out of argv is only
     # half the job: curl's own diagnostics quote the URL — token included — and
@@ -192,7 +211,7 @@ CURL_CFG
     BODY="${BODY//"$TELEGRAM_BOT_TOKEN"/***TOKEN***}"
     CURL_ERR="${CURL_ERR//"$TELEGRAM_BOT_TOKEN"/***TOKEN***}"
 
-    if [ "$HTTP_CODE" != "200" ] || printf '%s' "$BODY" | grep -q '"ok":false'; then
+    if [ "$CURL_RC" -ne 0 ] || [ "$HTTP_CODE" != "200" ] || ! receipt_has_ok "$RECEIPT" true; then
         echo "telegram-send: Bot API error (HTTP ${HTTP_CODE:-?}): $BODY${CURL_ERR:+ [$CURL_ERR]}" >&2
         status=1
         continue

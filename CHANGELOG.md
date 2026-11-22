@@ -5,6 +5,11 @@ are date-headed and predate the `VERSION` file.
 
 ## [Unreleased]
 
+- Telegram alerts require a completed HTTP 200 transfer and a JSON receipt with
+  boolean `ok: true`. Ambiguous responses after upload fail without resending
+  the message. Connection failures before upload and confirmed API 5xx
+  rejections still use the configured retry schedule.
+
 - Preserved CRLF bytes when mapping Git blobs in the secret scanner on Windows.
   A CRLF blob no longer sends every blob through the slow precise scan.
 

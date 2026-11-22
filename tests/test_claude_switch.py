@@ -252,6 +252,7 @@ def test_get_key_reads_the_env_under_claude_config_dir(tmp_path: Path):
     assert r.stdout == "from-the-config-dir"
 
 
+@pytest.mark.integration  # The full PowerShell switch consistently takes over 1 s on Windows.
 def test_the_switcher_reads_the_env_under_claude_config_dir(tmp_path: Path):
     """The same lookup in claude-switch.ps1, which get-key.ps1 promises to match:
     the switcher refused a provider whose key the installer's .env held."""

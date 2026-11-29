@@ -5,6 +5,10 @@ are date-headed and predate the `VERSION` file.
 
 ## [Unreleased]
 
+- Ported from the meta-repo: a test sweep preview prints its plan to the
+  console. Writing logs, state, and run ledger entries requires a live sweep.
+  The source's scheduling changes depend on its host and private projects.
+
 - Telegram alerts require a completed HTTP 200 transfer and a JSON receipt with
   boolean `ok: true`. Ambiguous responses after upload fail without resending
   the message. Connection failures before upload and confirmed API 5xx

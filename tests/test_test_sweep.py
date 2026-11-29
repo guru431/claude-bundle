@@ -727,15 +727,19 @@ def test_green_run_returns_zero_and_writes_no_findings(sweep_env, monkeypatch):
     assert not (project / "FINDINGS.md").exists()
 
 
-def test_dry_run_plans_without_running_or_reaping(sweep_env, monkeypatch):
-    """`--dry-run` has to be harmless: planning kills nothing and runs nothing."""
+def test_dry_run_plans_without_side_effects(sweep_env, monkeypatch, capsys):
+    """A preview must not look like a completed sweep in the run ledger."""
     project, sent = sweep_env
     called = []
     monkeypatch.setattr(sweep, "reap_orphan_pytest", lambda: called.append(1) or [])
     monkeypatch.setattr(sweep, "run_suite", lambda *a, **k: pytest.fail("must not run"))
+    monkeypatch.setattr(sweep, "terminal_record", lambda *a, **k: pytest.fail("must not record"))
     assert sweep.main(["--dry-run"]) == 0
+    assert project.name in capsys.readouterr().out
     assert called == [], "--dry-run called the reaper"
     assert sent == []
+    assert not sweep.LOG_DIR.exists()
+    assert not sweep.STATE_DIR.exists()
 
 
 def test_sweep_smoke_help():

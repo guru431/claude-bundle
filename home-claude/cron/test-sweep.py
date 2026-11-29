@@ -76,6 +76,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 BUNDLE_ROOT = Path(__file__).resolve().parents[1]
@@ -213,7 +214,7 @@ _JS_TESTS = re.compile(r"^\s*Tests:?\s+(.*\d.*)$", re.M)
 _JS_COUNT = re.compile(r"(\d+) (passed|failed|skipped|todo)")
 
 
-def log(msg: str) -> None:
+def log(msg: str, *, persist: bool = True) -> None:
     """Print AND append to the day's log — best effort, like log-retention's.
 
     Writing was unguarded, so an unreadable or read-only LOG_DIR raised inside
@@ -223,6 +224,8 @@ def log(msg: str) -> None:
     """
     line = f"[{datetime.now().strftime('%H:%M:%S')}] {msg}"
     print(line, flush=True)
+    if not persist:
+        return
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         with (LOG_DIR / f"test-sweep_{DATE}.log").open("a", encoding="utf-8") as fh:
@@ -1226,7 +1229,7 @@ def update_contract_finding(errors: list[str], state: dict) -> None:
 
 
 def plan_suites(projects: list[Path], contracts: dict,
-                contract_errors: list[str]) -> list[tuple[str, Path, dict]]:
+                contract_errors: list[str], *, report=log) -> list[tuple[str, Path, dict]]:
     """(project, root, suite) for every project; contract errors are appended.
 
     A suite is either a contract suite (validated) or `{"auto": True}` — a
@@ -1244,11 +1247,11 @@ def plan_suites(projects: list[Path], contracts: dict,
             if suites:
                 planned += [(name, root, s) for s in suites]
                 continue
-            log(f"--- {name}: the test contract is not usable — pytest discovery instead")
+            report(f"--- {name}: the test contract is not usable — pytest discovery instead")
         try:
             found = find_suites(root)
         except OSError as exc:                  # project directory unreadable
-            log(f"--- {name}: not read ({exc})")
+            report(f"--- {name}: not read ({exc})")
             continue
         planned += [(name, root, {"key": f"{name}:{d.name}" if d != root else name,
                                   "dir": d, "auto": True}) for d in found]
@@ -1300,6 +1303,8 @@ def main(argv=None) -> int:
         # Before the ledger record: a question from the gate is not a sweep run.
         print(json.dumps(contract_of(Path(args.contract)), ensure_ascii=False))
         return 0
+    if args.dry_run:
+        return _sweep(args, {})
     task = "ClaudeTestSweepFull" if args.full else "ClaudeTestSweep"
 
     # ONE terminal ledger record per run, the crash included (cron/runs.py).
@@ -1314,6 +1319,8 @@ def main(argv=None) -> int:
 
 
 def _sweep(args, rec: dict) -> int:
+    report = partial(log, persist=False) if args.dry_run else log
+
     def done(rc: int, useful, note: str) -> int:
         """Fill in the run's terminal record (written by terminal_record).
 
@@ -1325,10 +1332,10 @@ def _sweep(args, rec: dict) -> int:
         return rc
 
     if PROJECTS_ROOT is None:
-        log("projects_root is not set in bundle.local.yaml — nothing to sweep")
+        report("projects_root is not set in bundle.local.yaml — nothing to sweep")
         return done(0, None, "projects_root not set")
     if not PROJECTS_ROOT.is_dir():
-        log(f"projects_root does not exist: {PROJECTS_ROOT} — nothing to sweep")
+        report(f"projects_root does not exist: {PROJECTS_ROOT} — nothing to sweep")
         return done(0, None, f"projects_root missing: {PROJECTS_ROOT}")
 
     all_projects = [p for p in sorted(PROJECTS_ROOT.iterdir())
@@ -1337,12 +1344,12 @@ def _sweep(args, rec: dict) -> int:
     if args.project:
         projects = [p for p in projects if p.name == args.project]
         if not projects:
-            log(f"project {args.project} not found under {PROJECTS_ROOT}")
+            report(f"project {args.project} not found under {PROJECTS_ROOT}")
             return done(4, None, f"project {args.project} not found")
 
     level = "full" if args.full else "fast"
     contracts, contract_errors = tests_contract()
-    planned = plan_suites(projects, contracts, contract_errors)
+    planned = plan_suites(projects, contracts, contract_errors, report=report)
     if not args.project:
         # A contract for a directory that is not there is a typo'd project name,
         # and a typo'd name is a contract that silently never runs.
@@ -1350,18 +1357,27 @@ def _sweep(args, rec: dict) -> int:
         contract_errors += [f"tests.{k}: no such project under projects_root"
                             for k in sorted(set(contracts) - present)]
     for err in contract_errors:
-        log(f"CONTRACT: {err}")
+        report(f"CONTRACT: {err}")
+
+    if args.dry_run:
+        for _, _, suite in planned:
+            key = suite["key"]
+            if suite.get("auto"):
+                report(f"{key}: {suite['dir']} ({interpreter_for(suite['dir'])})")
+            else:
+                report(f"{key} [{suite['runner']}]: {suite[level] or f'no {level} level'}")
+        return 1 if contract_errors else 0
+
     auto_keys = {s["key"] for _, _, s in planned if s.get("auto")}
 
-    if not args.dry_run:
-        for entry in reap_orphan_pytest():
-            log(f"reaped an abandoned pytest ({entry})")
+    for entry in reap_orphan_pytest():
+        log(f"reaped an abandoned pytest ({entry})")
 
     state, results, recovered = load_state(), {}, []
     notification_keys = []
     # A partial run (--project) sees one project's contract only — it must not
     # close the finding about the others.
-    if not args.dry_run and not args.project:
+    if not args.project:
         update_contract_finding(contract_errors, state)
 
     def carry_fast(key: str, res: dict) -> dict:
@@ -1385,12 +1401,6 @@ def _sweep(args, rec: dict) -> int:
     skipped_for_time: list[str] = []
     for name, root, suite in planned:
         key, auto = suite["key"], bool(suite.get("auto"))
-        if args.dry_run:
-            if auto:
-                log(f"{key}: {suite['dir']} ({interpreter_for(suite['dir'])})")
-            else:
-                log(f"{key} [{suite['runner']}]: {suite[level] or f'no {level} level'}")
-            continue
         if not auto and suite[level] is None:
             continue                            # the suite has no such level
         if time.time() >= deadline:
@@ -1516,9 +1526,6 @@ def _sweep(args, rec: dict) -> int:
         state[skey] = {"status": res["status"], "seconds": res["seconds"],
                        "date": DATE, **extra}
         save_state(state)
-
-    if args.dry_run:
-        return 1 if contract_errors else 0
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     atomic_write_text(STATE_PATH, json.dumps(state, ensure_ascii=False, indent=1))

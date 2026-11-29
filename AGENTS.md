@@ -8,7 +8,7 @@ them. **Read [`CLAUDE.md`](CLAUDE.md) first** — everything below points into i
 | Looking for | Where |
 |---|---|
 | Project rules, layout, cross-link table, commands | [`CLAUDE.md`](CLAUDE.md) |
-| Universal rules the bundle ships | [`codex/AGENTS.md`](codex/AGENTS.md) ← mirror of [`home-claude/CLAUDE.md`](home-claude/CLAUDE.md); `scripts/check-agents-sync.py` fails CI on drift |
+| Universal rules the bundle ships | [`codex/AGENTS.md`](codex/AGENTS.md) ← mirror of the universal subset of [`home-claude/CLAUDE.md`](home-claude/CLAUDE.md) (Claude-specific rules stay there only); `scripts/check-agents-sync.py` fails CI on drift |
 | Deploy (user / agent); release upgrade steps (`## Unreleased`, checked by `tests/test_upgrade_notes.py`) | [`INSTALL.md`](INSTALL.md), [`AGENT-INSTRUCTIONS.md`](AGENT-INSTRUCTIONS.md), [`UPGRADING.md`](UPGRADING.md) |
 | Wiki pipeline, cron, LLM routing | [`docs/wiki-method.md`](docs/wiki-method.md), [`docs/cron-architecture.md`](docs/cron-architecture.md), [`docs/llm-routing.md`](docs/llm-routing.md); scheduled tasks are declared only in [`home-claude/cron/registry.yaml`](home-claude/cron/registry.yaml) (checked by `scripts/check-registry.py`); offline smoke (spends nothing): `WIKI_LLM_PROVIDER=mock python home-claude/cron/wiki/wiki-pipeline.py --dry-run` (`--demo` on the shipped example); manual full-tier recovery (no scheduled tasks added): `home-claude/cron/wiki/wiki-recover-change.py` (preview/apply a quarantined wiki change), `home-claude/cron/lib/matrix_delivery.py --replay [--apply]` (resend failed Matrix parts) — see `docs/wiki-method.md` / `docs/cron-architecture.md` |
 | Maintaining guards, CI, sanitization hooks, `utils.py` — read before touching them | [`docs/maintaining.md`](docs/maintaining.md) |

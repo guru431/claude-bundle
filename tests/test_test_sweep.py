@@ -960,6 +960,21 @@ def _contract_suite(tmp_path, **over) -> dict:
     return {**_suite(**over), "key": "demo", "dir": tmp_path}
 
 
+@pytest.mark.parametrize("contract", [False, True])
+def test_sweep_keeps_failure_lines_before_the_display_tail(tmp_path, monkeypatch, contract):
+    monkeypatch.setattr(sweep, "find_bash", lambda: "bash-exe")
+    failed = b"FAILED tests/test_example.py::test_result"
+    internal_error = b"INTERNALERROR> pytest plugin failed"
+    _fake_popen(monkeypatch, returncode=1, out=failed + b"\n1 failed in 0.1s\n",
+                err=b"warning\n" * 14 + internal_error + b"\nmore output\n" * 14)
+    if contract:
+        result = sweep.run_contract(_contract_suite(tmp_path), "fast")
+    else:
+        result = sweep.run_suite(tmp_path, "demo", full=False)
+    assert failed.decode() not in result["tail"]
+    assert result["failure_lines"] == [failed.decode(), internal_error.decode()]
+
+
 def test_contract_command_runs_through_bash_with_the_sweep_flags(tmp_path, monkeypatch):
     monkeypatch.setattr(sweep, "find_bash", lambda: "bash-exe")
     monkeypatch.setenv("SOME_PROJECT_API_TOKEN", "leaked")

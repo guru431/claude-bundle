@@ -5,6 +5,11 @@ are date-headed and predate the `VERSION` file.
 
 ## [Unreleased]
 
+- Ported from the meta-repo: test sweeps retain named test failures when
+  later output pushes them out of the log excerpt, and the healthcheck uses
+  available memory and pressure to interpret Linux snapshots. The source's
+  host inventory, scheduler ordering, and local budget workflow are installation-specific.
+
 - Ported from the meta-repo: a test sweep preview prints its plan to the
   console. Writing logs, state, and run ledger entries requires a live sweep.
   The source's scheduling changes depend on its host and private projects.

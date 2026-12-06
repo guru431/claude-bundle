@@ -737,6 +737,15 @@ def _keep_hang(res: dict, key: str, output: str) -> dict:
     return res
 
 
+def failure_lines(stdout: str, stderr: str) -> list[str]:
+    lines = stdout.splitlines() + stderr.splitlines()
+    failures = [line for line in lines if line.startswith(("FAILED ", "ERROR "))][:5]
+    internal_error = next((line for line in reversed(lines) if line.startswith("INTERNALERROR>")), None)
+    if internal_error:
+        failures.append(internal_error)
+    return [mask_secrets(line)[:500] for line in failures]
+
+
 def run_suite(suite: Path, key: str, full: bool) -> dict:
     """A suite found by discovery — a project without a test contract."""
     interpreter = interpreter_for(suite)
@@ -774,6 +783,8 @@ def run_suite(suite: Path, key: str, full: bool) -> dict:
     tail = mask_secrets("\n".join((out + err).strip().splitlines()[-12:]))
     res = {"status": status, "seconds": round(time.time() - started, 1),
            "tail": tail, "note": temp_note}
+    if status in ALERTING:
+        res["failure_lines"] = failure_lines(out, err)
     if env_kind:
         res["env_kind"] = env_kind
     return _keep_hang(res, f"{key}@full" if full else key, out + err)
@@ -1034,12 +1045,13 @@ def run_contract(suite: dict, level: str) -> dict:
     elif basetemp is not None and status == "failed" and is_env_failure(text, basetemp):
         status, env_kind = "env", "basetemp"
         note = note or f"{basetemp.name} was unavailable during cleanup — run is unreliable"
-    return _keep_hang(
-        {"status": status, "seconds": round(time.time() - started, 1),
-         "tail": mask_secrets("\n".join(text.replace("\r\n", "\n").strip().splitlines()[-12:])),
-         "note": note, "summary": parsed["summary"], "slowest": slowest(text),
-         "hung": parsed.get("hung"), "env_kind": env_kind},
-        f"{suite['key']}@full" if level == "full" else suite["key"], text)
+    res = {"status": status, "seconds": round(time.time() - started, 1),
+           "tail": mask_secrets("\n".join(text.strip().splitlines()[-12:])),
+           "note": note, "summary": parsed["summary"], "slowest": slowest(text),
+           "hung": parsed.get("hung"), "env_kind": env_kind}
+    if status in ALERTING:
+        res["failure_lines"] = failure_lines(out, err)
+    return _keep_hang(res, f"{suite['key']}@full" if level == "full" else suite["key"], text)
 
 
 def _summary(res: dict) -> str:
@@ -1432,12 +1444,7 @@ def _sweep(args, rec: dict) -> int:
                 log(f"     hung: {res['hung']}")
             if res["status"] == "timeout" and res.get("hang_trace"):
                 log(f"     {res['hang_trace']}")
-            # The FAILED/ERROR lines specifically, not the last line of the
-            # tail: that one holds `1 failed, 259 passed`, which does not say
-            # WHICH test failed, so triage starts with a blind re-run.
-            named = [ln for ln in res["tail"].splitlines()
-                     if ln.startswith(("FAILED", "ERROR"))][:5]
-            for line in named or res["tail"].splitlines()[-1:]:
+            for line in res.get("failure_lines") or res["tail"].splitlines()[-1:]:
                 log(f"     {line}")
         prev_entry = state.get(skey) or {}
         previous = prev_entry.get("status")

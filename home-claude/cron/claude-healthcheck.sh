@@ -222,6 +222,10 @@ echo "--- uptime ---"
 uptime
 echo "--- memory ---"
 free -h
+if [ -r /proc/pressure/memory ]; then
+    echo "--- memory pressure (PSI) ---"
+    cat /proc/pressure/memory
+fi
 echo "--- disk ---"
 df -P /
 REMOTE_SCRIPT

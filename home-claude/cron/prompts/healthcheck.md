@@ -15,3 +15,6 @@ Rules:
   one bullet per issue.
 - If everything looks normal, say so in one line — do not invent issues.
 - Numbers over prose: quote the exact metric that triggered each concern.
+- On Linux, use available memory and memory PSI when present. Swap occupancy
+  alone does not measure current pressure. Describe brief load spikes as
+  snapshots and name a cause only when the metrics identify it.

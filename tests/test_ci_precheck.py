@@ -41,8 +41,8 @@ def repo(tmp_path: Path) -> Path:
     """An empty git repository: tracked() reads git ls-files, not the disk."""
     r = tmp_path / "repo"
     r.mkdir()
-    for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
-        subprocess.run(["git", "-C", str(r), *args], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(r), "init", "-q", "--template="],
+                   check=True, capture_output=True)
     return r
 
 

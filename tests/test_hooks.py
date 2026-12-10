@@ -7,8 +7,8 @@ which runs on every session of every project, had no regression coverage at all:
 a traversal in a session id, a list where a string was expected, a denied project
 still writing to `.pending/` — none of it would have been caught.
 
-Every test here is cross-platform and runs in the fast suite. The contract tests
-below find the hooks by GLOB: the list used to be written out by hand and named
+The hooks run on both platforms. The contract tests below find them by GLOB:
+the list used to be written out by hand and named
 five of the eleven, so bash-guard, the BOM guard, the secret warning and the
 Telegram hook never met a malformed payload. A new hook is covered the moment
 its file exists; only modules that are not hooks are excluded, by name.
@@ -88,15 +88,17 @@ def test_the_glob_finds_the_hooks():
 
 MALFORMED = [
     "not json at all",
-    "[1, 2, 3]",                                  # valid JSON, not an object
-    '"a bare string"',
-    "{}",
-    '{"tool_input": "x"}',                        # not an object
-    '{"tool_input": {"command": [1, 2]}}',        # not a string
-    '{"transcript_path": ["/tmp/x"]}',            # not a string
-    '{"session_id": null, "transcript_path": ""}',
-    # not strings: a file path, a prompt, an event name
-    '{"tool_input": {"file_path": ["a.ps1"]}, "prompt": ["x"], "hook_event_name": 7}',
+    '[1, 2, 3]',
+    # Each extra payload starts every shipped hook again. Keep the matrix in full.
+    *[pytest.param(payload, marks=pytest.mark.integration) for payload in (
+        '"a bare string"',
+        "{}",
+        '{"tool_input": "x"}',
+        '{"tool_input": {"command": [1, 2]}}',
+        '{"transcript_path": ["/tmp/x"]}',
+        '{"session_id": null, "transcript_path": ""}',
+        '{"tool_input": {"file_path": ["a.ps1"]}, "prompt": ["x"], "hook_event_name": 7}',
+    )],
 ]
 
 

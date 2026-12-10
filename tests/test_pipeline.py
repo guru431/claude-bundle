@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import types
@@ -25,8 +24,9 @@ from pathlib import Path
 
 import pytest
 
+from conftest import copy_cron_tree
+
 ROOT = Path(__file__).resolve().parent.parent
-CRON_SRC = ROOT / "home-claude" / "cron"
 
 
 def _run(script: Path, env_extra: dict, cwd: Path,
@@ -51,12 +51,10 @@ def bundle(short_tmp_path: Path) -> Path:
     """A throwaway bundle tree: cron/ copied in, an empty wiki/ with one daily.
 
     At the top of %TEMP%, not under --basetemp: see conftest.short_tmp_path.
-    Without cron/logs and cron/state, as in conftest.cron_copy: they hold what a
-    run from this checkout left behind.
+    As in conftest.cron_copy, exclude runtime logs, state and bytecode caches.
     """
     tmp_path = short_tmp_path
-    shutil.copytree(CRON_SRC, tmp_path / "cron",
-                    ignore=shutil.ignore_patterns("logs", "state"))
+    copy_cron_tree(tmp_path)
     wiki = tmp_path / "wiki"
     (wiki / "daily").mkdir(parents=True)
     # Replicate the shipped vault skeleton the index builder expects to exist.

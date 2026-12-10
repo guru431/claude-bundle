@@ -40,13 +40,8 @@ def _import_utils(monkeypatch, bundle_root: Path):
 
 
 @pytest.fixture()
-def bundle_tree(tmp_path: Path) -> Path:
-    # Without logs/ and state/, as in conftest.cron_copy: what a run from this
-    # checkout left there is not the test's, and it was a third of the files
-    # this fixture copied for every test that asks for it.
-    import shutil
-    shutil.copytree(CRON, tmp_path / "cron", ignore=shutil.ignore_patterns("logs", "state"))
-    return tmp_path
+def bundle_tree(cron_copy: Path) -> Path:
+    return cron_copy
 
 
 def test_source_hash_detects_changes_after_the_first_chunk(bundle_tree, monkeypatch):
@@ -62,14 +57,13 @@ def test_source_hash_detects_changes_after_the_first_chunk(bundle_tree, monkeypa
 # ── log-retention: a negative window must never delete anything ──────────────
 
 @pytest.mark.parametrize("value", ["-1", "abc", "99999999"])
-def test_log_retention_refuses_bad_window(tmp_path: Path, value: str):
+def test_log_retention_refuses_bad_window(cron_copy: Path, value: str):
     """A bad WIKI_LOG_RETENTION_DAYS aborts BEFORE the first unlink.
 
     -1 puts the cutoff in the future, so every log/jsonl/handoff looks old and
     the sweep wipes the lot — from one typo in .env.
     """
-    import shutil
-    shutil.copytree(CRON, tmp_path / "cron")
+    tmp_path = cron_copy
     logs = tmp_path / "cron" / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     victim = logs / "keepme.log"

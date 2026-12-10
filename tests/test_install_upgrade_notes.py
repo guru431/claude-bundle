@@ -221,7 +221,8 @@ $results.first = @(Get-UpgradeNotes $null 'full')
     assert got["first"] == []
 
 
-@requires_powershell   # one PowerShell process, like the test above
+@requires_powershell
+@pytest.mark.integration  # PowerShell keep/replace scenarios on an existing registry.
 def test_install_ps1_replaces_only_a_registry_it_bootstrapped_and_nobody_edited(tmp_path):
     """install.ps1 kept EVERY bootstrapped registry, so no upgrade's new tasks or
     defaults reached a Windows install, while install.sh replaced an unedited one.
@@ -288,7 +289,8 @@ $results.recordedWhenKept = "$((Get-Content (Join-Path $ClaudeHome '.bundle-mani
     assert got["recordedWhenKept"] == "", "a kept registry is not recorded as bootstrapped" + _diag(r, got)
 
 
-@requires_powershell   # one PowerShell process, like the tests above
+@requires_powershell
+@pytest.mark.integration  # PowerShell keep/replace scenarios on an existing wiki.
 def test_install_ps1_replaces_only_a_wiki_index_nobody_changed(tmp_path):
     """install.ps1 kept ANY existing wiki/index.md, while install.sh replaces one
     that is still what the last install wrote. Now both keep it only once it has

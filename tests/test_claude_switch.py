@@ -30,7 +30,7 @@ def _switch(project: Path, *args: str, stdin: str | None = None, **env_extra: st
 
 @pytest.mark.parametrize("var, url", [
     ("OLLAMA_HOST", "http://127.0.0.1:11434"),
-    ("CCR_HOST", "http://127.0.0.1:3456"),
+    pytest.param("CCR_HOST", "http://127.0.0.1:3456", marks=pytest.mark.integration),
 ])
 def test_status_survives_a_malformed_backend_host(tmp_path: Path, var: str, url: str):
     """F54: a typo in OLLAMA_HOST (parsed at the top of the script) or CCR_HOST
@@ -45,6 +45,7 @@ def test_status_survives_a_malformed_backend_host(tmp_path: Path, var: str, url:
     assert f"Before: custom  ({url})" in r.stdout, r.stdout
 
 
+@pytest.mark.integration  # The IPv6 matrix starts the native switcher for each backend.
 @pytest.mark.parametrize("var, url, mode", [
     ("OLLAMA_HOST", "http://[::1]:11434", "ollama-local"),
     ("CCR_HOST", "http://[::1]:3456", "ccr"),
@@ -93,6 +94,7 @@ def test_switching_to_a_backend_with_a_malformed_host_still_stops(tmp_path: Path
     assert "OLLAMA_HOST has '[' without ']'" in r.stdout
 
 
+@pytest.mark.integration  # A second malformed-host case through the native switcher.
 def test_two_colons_that_are_not_ipv6_are_malformed_not_a_host(tmp_path: Path):
     """Any value with two colons was taken for a bare IPv6 host, so the typo
     127.0.0.1:11434:1 became the URL http://[127.0.0.1:11434:1]:11434."""
@@ -204,8 +206,12 @@ def test_status_names_the_cleaner_gateway_by_its_path(tmp_path: Path):
     assert "Before: cleaner  (http://127.0.0.1:3456/agent/anthropic)" in r.stdout, r.stdout
 
 
-@pytest.mark.parametrize("mode", ["cleaner", "cleaner-sub"])
-@pytest.mark.parametrize("missing", ["CLEANER_URL", "CLEANER_KEY"])
+@pytest.mark.parametrize("missing, mode", [
+    pytest.param("CLEANER_URL", "cleaner", marks=pytest.mark.integration),
+    pytest.param("CLEANER_URL", "cleaner-sub", marks=pytest.mark.integration),
+    ("CLEANER_KEY", "cleaner"),
+    pytest.param("CLEANER_KEY", "cleaner-sub", marks=pytest.mark.integration),
+])
 def test_cleaner_mode_without_url_or_key_changes_nothing(tmp_path: Path, missing: str, mode: str):
     project = tmp_path / "project"
     (project / ".claude").mkdir(parents=True)

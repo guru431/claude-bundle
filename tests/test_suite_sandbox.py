@@ -33,7 +33,8 @@ import utils  # noqa: E402
 
 
 @pytest.mark.parametrize("platform,mode,override,cpus,expected", [
-    ("win32", "auto", None, 16, 4),
+    ("win32", "auto", None, 8, 6),
+    ("win32", "auto", None, 6, 4),
     ("win32", "auto", None, 2, 2),
     ("linux", "auto", None, 16, 16),
     ("win32", "logical", None, 16, 32),

@@ -230,6 +230,7 @@ def test_a_denied_project_is_never_named(claude_home: Path, tmp_path: Path):
     assert len(sent) == 2 and "myapp" in sent[1], sent
 
 
+@pytest.mark.integration  # Four hook processes, plus a sender process for each alert.
 def test_a_long_session_alerts_once_not_on_every_turn(claude_home: Path, tmp_path: Path):
     stop = {"hook_event_name": "Stop", "session_id": "s-turns",
             "cwd": str(tmp_path / "work" / "myapp"),

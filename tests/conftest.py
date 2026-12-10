@@ -78,11 +78,13 @@ _OUTER_ENV = dict(os.environ)
 
 @pytest.hookimpl(optionalhook=True, hookwrapper=True)
 def pytest_xdist_auto_num_workers(config):
-    """Keep Windows process startup from competing across every physical core."""
+    """Keep Windows test processes from using every physical core."""
     outcome = yield
     if (sys.platform == "win32" and config.option.numprocesses == "auto"
             and not os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")):
-        outcome.force_result(min(4, outcome.get_result()))
+        available = outcome.get_result()
+        limit = 6 if available >= 8 else 4
+        outcome.force_result(min(limit, available))
     # Keep xdist's own hardware count on small machines and all other settings.
 
 
@@ -164,8 +166,10 @@ def _drop_exit_summaries(config, mp: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _sandbox(tmp_path_factory, monkeypatch):
     """The same sandbox again, per test, with a home of the test's own."""
-    _neutralise(monkeypatch, tmp_path_factory.mktemp("home"))
-    yield
+    # Numbered pytest directories scan the worker's temp tree on every allocation.
+    with tempfile.TemporaryDirectory(prefix="home-", dir=tmp_path_factory.getbasetemp()) as sandbox:
+        _neutralise(monkeypatch, Path(sandbox))
+        yield
 
 
 @pytest.fixture()
@@ -181,9 +185,26 @@ def cron_copy(tmp_path: Path) -> Path:
     which providers the copied utils believes are out of service. Bytecode
     caches are regenerated only for imported modules, not copied per test.
     """
-    shutil.copytree(CRON_SRC, tmp_path / "cron",
-                    ignore=shutil.ignore_patterns("__pycache__", "logs", "state"))
+    copy_cron_tree(tmp_path)
     return tmp_path
+
+
+@functools.lru_cache(maxsize=128)
+def _cron_source_bytes(source: str) -> bytes:
+    return Path(source).read_bytes()
+
+
+def _write_cron_copy(source: str, destination: str) -> None:
+    Path(destination).write_bytes(_cron_source_bytes(source))
+
+
+def copy_cron_tree(bundle: Path) -> None:
+    """Copy the shipped code into a writable, isolated test tree."""
+    # Windows tests need independent files, but neither source timestamps nor
+    # repeated reads of the same checkout files. Preserve modes on POSIX.
+    copy_file = _write_cron_copy if os.name == "nt" else shutil.copy2
+    shutil.copytree(CRON_SRC, bundle / "cron", copy_function=copy_file,
+                    ignore=shutil.ignore_patterns("__pycache__", "logs", "state"))
 
 
 @pytest.fixture()

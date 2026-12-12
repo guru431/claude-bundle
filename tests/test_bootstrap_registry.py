@@ -48,6 +48,25 @@ def test_a_rerun_still_generates_projects_root(tmp_path: Path):
     assert "PROJECTS_ROOT=D:\\work\\projects" in (root / ".env").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(("manifest", "expected"), [
+    ("projects_root: " + r"D:\work\projects # workspace", r"D:\work\projects"),
+    ("projects_root: " + r"'D:\work\ops # docs\projects' # workspace", r"D:\work\ops # docs\projects"),
+    ("projects_root: " + r'"D:\\work\\projects" # workspace', r"D:\work\projects"),
+    ("projects_root: # unset", ""),
+    ("settings:\n  projects_root: ignored", ""),
+    ("---\n  settings:\n    projects_root: ignored\n  projects_root: " + r"D:\work # top level", r"D:\work"),
+])
+def test_projects_root_uses_the_top_level_yaml_value(tmp_path: Path, manifest, expected):
+    root = _deployment(tmp_path)
+    (root / ".env").write_text("PROJECTS_ROOT=\n", encoding="utf-8")
+    (root / "bundle.local.yaml").write_text(f"{manifest}\n", encoding="utf-8")
+
+    r = run_ps_file(SCRIPT, "-InstallPath", root)
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (root / ".env").read_text(encoding="utf-8") == f"PROJECTS_ROOT={expected}\n"
+
+
 def test_generating_projects_root_backs_up_the_existing_env(tmp_path: Path):
     root = _deployment(tmp_path)
     original = b"# local settings\r\nPYTHON_EXE=\r\nPROJECTS_ROOT=\r\n"

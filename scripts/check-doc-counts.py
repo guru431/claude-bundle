@@ -33,6 +33,8 @@ import re
 import sys
 from pathlib import Path
 
+from lib.registry import read_registry_tasks
+
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = ROOT / "home-claude" / "cron" / "registry.yaml"
 
@@ -65,72 +67,16 @@ COUNT_RE = re.compile(
 DISABLED_RE = re.compile(r"\b([A-Za-z]+|\d+)\s{1,4}disabled\b", re.IGNORECASE)
 
 
-def registry_counts() -> tuple[int, int, list[str]]:
+def registry_counts(tasks: list[dict] | None = None) -> tuple[int, int, list[str]]:
     """Return (total_tasks, disabled_count, disabled_names) from the registry."""
-    text = REGISTRY.read_text(encoding="utf-8")
-    try:
-        import yaml
-        tasks = yaml.safe_load(text)["tasks"]
-        disabled = [t["name"] for t in tasks if t.get("enabled") is False]
-        return len(tasks), len(disabled), disabled
-    except Exception:
-        # No PyYAML (or a parse hiccup): count with a line state machine.
-        total = 0
-        disabled: list[str] = []
-        name = None
-        for raw in text.splitlines():
-            m = re.match(r"^\s*-\s+name:\s*(.+?)\s*$", raw)
-            if m:
-                total += 1
-                name = m.group(1).strip().strip("'\"")
-                continue
-            if name and re.match(r"^\s*enabled:\s*false\s*$", raw):
-                disabled.append(name)
-        return total, len(disabled), disabled
+    tasks = registry_tasks() if tasks is None else tasks
+    disabled = [task["name"] for task in tasks if task.get("enabled") is False]
+    return len(tasks), len(disabled), disabled
 
 
 def registry_tasks() -> list[dict]:
-    """Every task as a dict with at least name/trigger/enabled.
-
-    Same dual loader as registry_counts(): PyYAML when available, else a line
-    state machine, so CI without third-party deps still runs the checks.
-    """
-    text = REGISTRY.read_text(encoding="utf-8")
-    try:
-        import yaml
-        return list(yaml.safe_load(text)["tasks"])
-    except Exception:
-        tasks: list[dict] = []
-        for raw in text.splitlines():
-            m = re.match(r"^\s*-\s+name:\s*(.+?)\s*$", raw)
-            if m:
-                tasks.append({"name": m.group(1).strip().strip("'\""),
-                              "trigger": "", "enabled": True})
-                continue
-            if not tasks:
-                continue
-            m = re.match(r"^\s*trigger:\s*(.+?)\s*$", raw)
-            if m:
-                tasks[-1]["trigger"] = m.group(1).strip().strip("'\"")
-                continue
-            if re.match(r"^\s*enabled:\s*false\s*$", raw):
-                tasks[-1]["enabled"] = False
-        return tasks
-
-
-def registry_task_names() -> set[str]:
-    """All task names from the registry (same YAML/line loader as counts)."""
-    text = REGISTRY.read_text(encoding="utf-8")
-    try:
-        import yaml
-        return {t["name"] for t in yaml.safe_load(text)["tasks"]}
-    except Exception:
-        names: set[str] = set()
-        for raw in text.splitlines():
-            m = re.match(r"^\s*-\s+name:\s*(.+?)\s*$", raw)
-            if m:
-                names.add(m.group(1).strip().strip("'\""))
-        return names
+    """Every task as a dict with at least name/trigger/enabled."""
+    return read_registry_tasks(REGISTRY)
 
 
 def arch_table_rows(text: str) -> list[tuple[int, str, str]]:
@@ -431,7 +377,8 @@ def check_shipped_counts(problems: list[str]) -> None:
 
 def check() -> int:
     try:
-        total, n_disabled, names = registry_counts()
+        tasks = registry_tasks()
+        total, n_disabled, names = registry_counts(tasks)
     except (OSError, UnicodeError) as exc:
         print(f"DOC DRIFT — cannot read registry {REGISTRY}: {exc}")
         return 1
@@ -468,7 +415,7 @@ def check() -> int:
     # the registry task names (no ghost tasks, no missing ones).
     arch = ROOT / "docs" / "cron-architecture.md"
     if arch.is_file():
-        reg_names = registry_task_names()
+        reg_names = {task["name"] for task in tasks}
         table_names = arch_table_task_names(arch.read_text(encoding="utf-8"))
         for n in sorted(table_names - reg_names):
             problems.append(f"docs/cron-architecture.md: task `{n}` in the task "
@@ -477,7 +424,6 @@ def check() -> int:
             problems.append(f"docs/cron-architecture.md: registry task `{n}` is "
                             f"missing from the task table")
 
-    tasks = registry_tasks()
     check_triggers(problems, tasks)
     check_disabled_disclosed(problems, tasks)
     check_provider_chain(problems)

@@ -6,16 +6,46 @@ this is the fast half, for a check whose input fits in a line.
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
-_spec = importlib.util.spec_from_file_location(
-    "check_doc_counts", ROOT / "scripts" / "check-doc-counts.py")
-check_doc_counts = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(check_doc_counts)
+def _load(guard):
+    spec = importlib.util.spec_from_file_location(guard, ROOT / "scripts" / f"{guard}.py")
+    module = importlib.util.module_from_spec(spec)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+        spec.loader.exec_module(module)
+    return module
+
+
+check_doc_counts = _load("check-doc-counts")
+check_io_matrix = _load("check-io-matrix")
+
+
+def test_fallback_reads_annotated_yaml_booleans(tmp_path, monkeypatch):
+    registry = tmp_path / "registry.yaml"
+    registry.write_text(
+        "tasks:\n"
+        "  - name: ClaudeFalse\n    enabled: false # off by default\n"
+        "  - name: ClaudeNo\n    enabled: NO\n"
+        "  - name: ClaudeOff\n    enabled: Off # switch\n"
+        "  - name: ClaudeDefault\n"
+        "  - name: ClaudeOn\n    enabled: on # explicit\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    disabled = ["ClaudeFalse", "ClaudeNo", "ClaudeOff"]
+    for guard in (check_doc_counts, check_io_matrix):
+        monkeypatch.setattr(guard, "REGISTRY", registry)
+        tasks = guard.registry_tasks()
+        assert len(tasks) == 5
+        assert [task["name"] for task in tasks if task["enabled"] is False] == disabled
+        assert all(task["enabled"] is True for task in tasks[-2:])
+    assert check_doc_counts.registry_counts() == (5, 3, disabled)
 
 
 def test_a_one_digit_trigger_hour_is_compared_with_the_docs(tmp_path, monkeypatch):

@@ -94,12 +94,13 @@ its stdout is dirty or it never answers `initialize`.
 
 ```bash
 python scripts/mcp-probe.py ~/.claude.json        # or any .mcp.json
-python scripts/mcp-probe.py --check-wrappers      # audit declarations only, nothing launched
+python scripts/mcp-probe.py --check-wrappers      # audit declarations and running processes
 ```
 
 The probe launches each declared stdio server exactly as configured, runs `initialize`
 and `tools/list`, and reports stray stdout separately. `--check-wrappers` skips launching
-and just flags resolver wrappers and running processes that shouldn't be there. It reads
+and flags resolver wrappers in declarations and in the process inventory. Pass
+`--declarations-only` to skip the process inventory, as the Windows self-test does. It reads
 `~/.claude.json` — including the per-project servers `claude mcp add` keeps there by
 default — plugin-provided configs, and the `.mcp.json` of every project directly under
 `projects_root` (from `bundle.local.yaml`, else the `PROJECTS_ROOT` environment variable).

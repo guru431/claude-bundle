@@ -35,7 +35,7 @@ installer generates the first from the second.
 | `CLAUDE_BIN` | declared | `home-claude/cron/claude-warm-window.sh`, `home-claude/cron/hooks/utils.py` |
 | `CLAUDE_BUNDLE_RUNS_DIR` | not in .env (internal) | `home-claude/cron/runs.py` |
 | `CLAUDE_CONFIG_DIR` | — | `home-claude/cron/bundle-status.py` |
-| `CLAUDE_HOME` | — | `home-claude/cron/hooks/utils.py`, `home-claude/hooks/session-telegram.py` |
+| `CLAUDE_HOME` | — | `home-claude/cron/bundle-status.py`, `home-claude/cron/hooks/utils.py`, `home-claude/hooks/session-telegram.py` |
 | `CLAUDE_HOOK_PYTHON` | — | `home-claude/cron/md2pdf-sync.py`, `home-claude/hooks/md2pdf-on-edit.py` |
 | `CLAUDE_MD2PDF` | not in .env (internal) | `home-claude/hooks/md2pdf-on-edit.py` |
 | `CLAUDE_STOP_ALERT_COOLDOWN_MINUTES` | optional (commented) | `home-claude/hooks/session-telegram.py` |
@@ -96,7 +96,7 @@ installer generates the first from the second.
 | `SYNC_CHECK_PRIVATE_HOSTS` | optional (commented) | `home-claude/cron/agents-md-sync-check.py` |
 | `TELEGRAM_BOT_TOKEN` | declared | `home-claude/cron/bundle-status.py`, `home-claude/cron/telegram-send.sh` |
 | `TELEGRAM_CHAT_ID` | declared | `home-claude/cron/bundle-status.py`, `home-claude/cron/telegram-send.sh` |
-| `TELEGRAM_RETRY_GAPS` | optional (commented) | `home-claude/cron/telegram-send.sh` |
+| `TELEGRAM_RETRY_GAPS` | optional (commented) | `home-claude/cron/lib/notify.py`, `home-claude/cron/telegram-send.sh` |
 | `TEST_SWEEP_RUN_BUDGET` | optional (commented) | `home-claude/cron/test-sweep.py` |
 | `TEST_SWEEP_SKIP` | optional (commented) | `home-claude/cron/test-sweep.py` |
 | `TEST_SWEEP_TELEGRAM` | optional (commented) | `home-claude/cron/test-sweep.py` |
@@ -117,7 +117,7 @@ installer generates the first from the second.
 | `WIKI_MASK_SECRETS` | optional (commented) | `home-claude/cron/hooks/utils.py` |
 | `WIKI_OFFBOX_FALLBACK` | optional (commented) | `home-claude/cron/hooks/utils.py` |
 | `WIKI_PROJECT_LOG_MAX_LINES` | optional (commented) | `home-claude/cron/hooks/utils.py` |
-| `WIKI_REJECTED_RETENTION_DAYS` | optional (commented) | `home-claude/cron/log-retention.py` |
+| `WIKI_REJECTED_RETENTION_DAYS` | optional (commented) | `home-claude/cron/bundle-status.py`, `home-claude/cron/log-retention.py` |
 | `WIKI_RETRY_LIMIT` | optional (commented) | `home-claude/cron/hooks/utils.py` |
 | `WIN_REMOTE_HOST` | declared | `home-claude/cron/claude-healthcheck.sh` |
 

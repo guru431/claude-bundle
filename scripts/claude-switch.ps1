@@ -366,10 +366,16 @@ if ([string]::IsNullOrWhiteSpace($apiTimeoutMs)) { $apiTimeoutMs = "3000000" }
 # JSON helpers (PS 5.1 ConvertTo-Json mis-indents — roll our own)
 # ─────────────────────────────────────────────────────────────────────────────
 function Read-Settings {
-    if (-not (Test-Path $settingsPath)) { return [pscustomobject]@{} }
-    $raw = Get-Content $settingsPath -Raw -Encoding UTF8
-    if ([string]::IsNullOrWhiteSpace($raw)) { return [pscustomobject]@{} }
-    return $raw | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $settingsPath)) { return [pscustomobject]@{} }
+    try {
+        $raw = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8
+        if ($raw -notmatch '^\s*\{') { throw "Expected a JSON object" }
+        return $raw | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        # Parser errors can quote file contents, including provider credentials.
+        Write-Warning "Cannot read '$settingsPath' as a JSON object. Repair it or restore a valid '$settingsPath.bak' before switching."
+        return $null
+    }
 }
 
 function Format-JsonString([string]$s) {
@@ -1117,7 +1123,8 @@ $MINIMAX_ALIASES  = @{ "m3" = "MiniMax-M3"; "m27" = "MiniMax-M2.7"; "3" = "MiniM
 # main
 # ─────────────────────────────────────────────────────────────────────────────
 $cfg = Read-Settings
-$currentMode = if (-not $Preview) { Get-CurrentMode $cfg }
+$currentMode = if ($null -eq $cfg) { "unknown (invalid settings)" }
+               elseif (-not $Preview) { Get-CurrentMode $cfg }
 if ($Preview -and $Mode -in @("menu", "status")) {
     Write-Error "-Preview requires a target provider mode"
 }
@@ -1138,10 +1145,13 @@ if ($Mode -eq "menu") {
 }
 
 if ($Mode -eq "status") {
-    Write-Host ""
-    Write-Host "(no changes; pass 'anthropic'/'deepseek'/'minimax'/'opencode'/'ollama'/'ccr'/'cleaner'/'cleaner-sub' to switch)" -ForegroundColor DarkGray
+    if ($null -ne $cfg) {
+        Write-Host ""
+        Write-Host "(no changes; pass 'anthropic'/'deepseek'/'minimax'/'opencode'/'ollama'/'ccr'/'cleaner'/'cleaner-sub' to switch)" -ForegroundColor DarkGray
+    }
     return
 }
+if ($null -eq $cfg) { exit 2 }
 
 if ($KeyHelper -and $Mode -eq "cleaner-sub") {
     Write-Host "ERROR: -KeyHelper cannot protect cleaner-sub's X-Cleaner-Key custom header." -ForegroundColor Red

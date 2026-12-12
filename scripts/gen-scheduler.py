@@ -200,6 +200,9 @@ def emit_systemd(task: dict, install_path: str, out: Path,
     sched = systemd_oncalendar(task)
     if sched is None:
         rep = str(task.get("repeat_every", "") or "")
+        if rep and task.get("trigger") == "AtStartup":
+            return (f"skip {name}: repeat_every={rep} must be a positive ISO 8601 "
+                    "duration for OnUnitActiveSec (AtStartup)")
         if rep:
             return (f"skip {name}: repeat_every={rep} with trigger "
                     f"'{task.get('trigger')}' has no systemd equivalent "

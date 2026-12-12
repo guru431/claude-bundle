@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -29,11 +30,6 @@ def _load():
 
 
 gate = _load()
-
-
-@pytest.fixture(autouse=True)
-def temporary_gate_logs(tmp_path, monkeypatch):
-    monkeypatch.setattr(gate.tempfile, "tempdir", str(tmp_path))
 
 
 @pytest.fixture()
@@ -273,6 +269,24 @@ def test_fast_tests_come_from_the_contract(repo: Path, monkeypatch):
     assert ran == [("python -m pytest -q -n auto -p no:cacheprovider", repo / ".")]
 
 
+def test_fast_suite_and_guards_share_one_contract_per_run(tmp_path, monkeypatch):
+    ran = _stub_commands(monkeypatch)
+    loaded = []
+
+    def load_contract(repo):
+        loaded.append(repo)
+        return {"suites": [{"name": "main", "cwd": ".", "runner": "bash",
+                            "fast": "run-fast", "precheck": ["run-guard"]}], "errors": []}
+
+    monkeypatch.setattr(gate, "project_contract", load_contract)
+    monkeypatch.setattr(gate, "CHECKS", (gate.check_fast_tests, gate.check_project_guards))
+
+    for expected_loads in (1, 2):
+        assert [result.status for result in gate.run_checks(tmp_path)] == ["ok", "ok"]
+        assert loaded == [tmp_path] * expected_loads
+    assert ran == [("run-fast", tmp_path), ("run-guard", tmp_path)] * 2
+
+
 def test_a_red_contract_suite_blocks(repo: Path, monkeypatch):
     _stub_commands(monkeypatch, rc=1, out="1 failed in 0.1s\n")
     _contract(monkeypatch, runner="bash", fast="bash run.sh")
@@ -281,10 +295,12 @@ def test_a_red_contract_suite_blocks(repo: Path, monkeypatch):
 
 
 @pytest.mark.parametrize("contract", [True, False])
-def test_failed_fast_suite_keeps_full_output_before_truncating(tmp_path, monkeypatch, contract):
+def test_failed_fast_suite_prints_all_output_without_leaking_a_log(tmp_path, monkeypatch,
+                                                                  capsys, contract):
     stdout = "FAILED tests/test_case.py::test_original_failure\n" + "detail\n" * 40
     stderr = "worker traceback\n" * 40
     suites = [{"name": "main", "cwd": ".", "runner": "pytest", "fast": "pytest"}]
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(gate, "project_contract", lambda repo:
                         {"suites": suites if contract else [], "errors": []})
     monkeypatch.setattr(gate, "find_bash", lambda: "bash")
@@ -294,29 +310,16 @@ def test_failed_fast_suite_keeps_full_output_before_truncating(tmp_path, monkeyp
     monkeypatch.setattr(gate.subprocess, "run", lambda *a, **kw:
                         subprocess.CompletedProcess([], 1, stdout, stderr))
 
-    result = gate.check_fast_tests(tmp_path)
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(sys, "argv", ["ci-precheck.py", str(tmp_path)])
+    monkeypatch.setattr(gate, "CHECKS", (gate.check_fast_tests,))
 
-    assert result.blocking
-    logs = list(tmp_path.glob("ci-precheck-*.log"))
-    assert len(logs) == 1
-    saved = logs[0].read_text(encoding="utf-8")
-    assert stdout in saved and stderr in saved
-    assert str(logs[0]) in result.detail
-    assert "test_original_failure" not in result.detail
-
-
-def test_log_write_failure_does_not_turn_a_red_suite_into_a_skip(tmp_path, monkeypatch):
-    monkeypatch.setattr(gate, "project_contract", lambda repo: {"suites": [], "errors": []})
-    monkeypatch.setattr(gate, "_test_command", lambda repo: ["pytest"])
-    monkeypatch.setattr(gate.subprocess, "run", lambda *a, **kw:
-                        subprocess.CompletedProcess([], 1, "original failure\n", ""))
-
-    def full_disk(**kw):
-        raise OSError("full disk")
-
-    monkeypatch.setattr(gate.tempfile, "NamedTemporaryFile", full_disk)
-    result = gate.check_fast_tests(tmp_path)
-    assert result.blocking and "original failure" in result.detail and "OSError" in result.detail
+    assert gate.main() == 1
+    report = capsys.readouterr().out
+    assert "test_original_failure" in report
+    assert report.count("detail\n") == 40
+    assert report.count("worker traceback\n") == 40
+    assert not list(tmp_path.glob("ci-precheck-*.log"))
 
 
 def test_the_gate_reads_the_contract_the_sweep_validates(cron_copy: Path):
@@ -365,7 +368,7 @@ def test_the_bash_for_shell_tests_is_never_the_wsl_launcher(monkeypatch):
 
 # --- the whole run ------------------------------------------------------------
 # shellcheck and the test contract are left out of these (a subprocess less per
-# check; the contract is read twice per pass): the defects they plant are caught
+# check): the defects they plant are caught
 # by the encoding check and compileall, and the contract has a test of its own.
 
 @pytest.fixture()

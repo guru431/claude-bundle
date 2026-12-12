@@ -229,6 +229,13 @@ def test_a_startup_task_that_repeats_gets_a_boot_anchored_timer(gs, tmp_path):
     assert "OnUnitActiveSec" not in (tmp_path / "systemd" / "U.timer").read_text(encoding="utf-8")
 
 
+def test_invalid_startup_repetition_reports_the_boot_interval(gs, tmp_path):
+    task = _task("AtStartup", repeat_every="30m")
+    warning = gs.emit_systemd(task, "/opt/claude", tmp_path)
+    assert warning == "skip T: repeat_every=30m must be a positive ISO 8601 duration for OnUnitActiveSec (AtStartup)"
+    assert not (tmp_path / "systemd" / "T.timer").exists()
+
+
 def test_units_dir_is_ambiguous_for_both_targets(gs, registry, tmp_path):
     with pytest.raises(SystemExit) as exc:
         gs.main(["--check", "--target", "both", "--registry", str(registry),

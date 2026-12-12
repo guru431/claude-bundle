@@ -119,6 +119,19 @@ def test_a_signed_gap_is_the_default_as_the_sender_reads_it(monkeypatch):
         assert notify.timeout_for("x") == default, raw
 
 
+def test_timeout_reserves_dotenv_retry_schedules_for_both_channels(tmp_path, monkeypatch):
+    monkeypatch.setattr(notify, "TELEGRAM_SH", tmp_path / "cron" / "telegram-send.sh")
+    (tmp_path / ".env").write_bytes(
+        b'\xef\xbb\xbf  export TELEGRAM_RETRY_GAPS = "30,90,300"\r\n'
+        b"MATRIX_RETRY_GAPS='20 40 80'\r\nTELEGRAM_RETRY_GAPS=\r\n")
+    attempt = notify.CURL_ATTEMPT_SEC
+    assert notify.timeout_for("x") == 8 * attempt + 560 + notify.SLACK_SEC
+
+    # An explicitly empty environment value wins and means one attempt.
+    monkeypatch.setenv("TELEGRAM_RETRY_GAPS", "")
+    assert notify.timeout_for("x") == 5 * attempt + 140 + notify.SLACK_SEC
+
+
 def test_timeout_covers_matrix_retries_and_byte_limited_unicode_parts(monkeypatch):
     """Matrix may be configured only in the child's .env. Reserve its retry
     budget even without credentials in this process, including Unicode parts

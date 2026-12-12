@@ -327,10 +327,13 @@ def apply_changes(changes: list[dict], existing_pages: dict[str, str],
 
 
 def update_log(article_rel: str, changes: list[str]):
-    """Record processed items in log.md."""
+    """Record processed items in log.md when the journal is writable."""
     entry = f"- [compile-kb] processed: {article_rel} → {', '.join(changes)}\n"
-    with open(LOG_MD, "a", encoding="utf-8") as f:
-        f.write(entry)
+    try:
+        with open(LOG_MD, "a", encoding="utf-8") as f:
+            f.write(entry)
+    except OSError as exc:
+        print(f"  WARNING: wiki log not written for {article_rel}: {exc}", file=sys.stderr)
 
 
 def replay_source(rel: str) -> Path:

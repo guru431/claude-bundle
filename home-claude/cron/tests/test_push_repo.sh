@@ -534,4 +534,22 @@ reset_counters; push_repo "$R33" "r33" "Auto-commit: test"
 [ ! -e "$R33/.git/index" ] || fail "T33: the sweep left its own index behind"
 cd "$TMP" || exit 1
 
-echo "PASS: push_repo (36 scenarios)"
+# === Test 34: either scanner can fail without printing a result ===
+R34="$TMP/r34"; mkrepo "$R34"; echo new > "$R34/new.py"
+: > "$LOG_FILE"
+( cd "$R34" || exit 1
+  secret_scan_paths() { return 2; }
+  guard_secrets_preview "r34-paths" )
+grep -q "scan-error: secret_scan_paths failed" "$LOG_FILE" || fail "T34: no path scanner error"
+grep -q "staged secret-scan: REPO WOULD BE BLOCKED" "$LOG_FILE" || fail "T34: an unscanned path did not block"
+grep -q "staged secret-scan: clean" "$LOG_FILE" && fail "T34: unchecked paths appeared clean"
+: > "$LOG_FILE"
+( cd "$R34" || exit 1
+  secret_scan_text() { return 2; }
+  guard_secrets_preview "r34-text" )
+grep -q "new.py: scan-error: secret_scan_text failed" "$LOG_FILE" || fail "T34: no content scanner error"
+grep -q "staged secret-scan: REPO WOULD BE BLOCKED" "$LOG_FILE" || fail "T34: unscanned content did not block"
+grep -q "staged secret-scan: clean" "$LOG_FILE" && fail "T34: unchecked content appeared clean"
+cd "$TMP" || exit 1
+
+echo "PASS: push_repo (38 scenarios)"

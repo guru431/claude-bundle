@@ -165,6 +165,7 @@ def test_a_page_aimed_at_another_project_is_quarantined_with_its_payload(bundle:
     assert "Чужая страница." in body, body
 
 
+@pytest.mark.integration  # Repeated CLI invocations exceeded one second on Windows.
 def test_a_source_that_always_fails_is_quarantined_once(bundle: Path):
     """The retry ceiling, end to end: three runs, then it stops — once.
 
@@ -204,6 +205,7 @@ def test_a_source_that_always_fails_is_quarantined_once(bundle: Path):
         f"a second finding was filed for an already-quarantined source:\n{r4.stdout}"
 
 
+@pytest.mark.integration  # Repeated CLI invocations exceeded one second on Windows.
 def test_a_daily_whose_paths_are_always_rejected_reaches_the_ceiling(bundle: Path):
     """A rejected change is a deterministic failure, and it must count.
 
@@ -274,6 +276,7 @@ def test_a_phase_that_crashes_still_leaves_its_ledger_record(bundle: Path, tmp_p
     assert "crashed: FileNotFoundError" in rows[0]["note"], rows[0]
 
 
+@pytest.mark.integration  # Repeated CLI invocations exceeded one second on Windows.
 def test_compile_kb_stops_resending_an_article_with_a_rejected_path(bundle: Path):
     """The partially-rejected article was kept for a retry — with no ceiling."""
     _kb_article(bundle, "widgets.md", b"Widgets are small parts.\n")
@@ -371,7 +374,7 @@ def test_compile_kb_a_source_gone_since_the_listing_is_not_a_failure(bundle: Pat
         return files
 
     monkeypatch.setattr(kb, "find_new_files", list_then_move)
-    assert kb.main() == 0
+    assert kb.main([]) == 0
     state = json.loads((bundle / "wiki" / ".processed.json").read_text(encoding="utf-8"))
     assert state["compile_kb"]["processed"] == ["articles/fine.md"]
 
@@ -401,10 +404,27 @@ def test_compile_kb_a_page_that_cannot_be_written_does_not_end_the_run(bundle: P
         return real_write(*a, **kw)
 
     monkeypatch.setattr(kb, "write_page", locked_once)
-    assert kb.main() != 0, "a page that was not written must fail the run"
+    assert kb.main([]) != 0, "a page that was not written must fail the run"
     assert len(calls) == 2, "the article after the failed write was never compiled"
     state = json.loads((bundle / "wiki" / ".processed.json").read_text(encoding="utf-8"))
     assert state["compile_kb"]["processed"] == ["articles/b_fine.md"]
+
+
+def test_compile_kb_continues_when_the_wiki_log_is_unwritable(bundle: Path, monkeypatch, capsys):
+    _kb_article(bundle, "first.md", b"First article.\n")
+    _kb_article(bundle, "second.md", b"Second article.\n")
+    kb = _load_wiki_script(bundle, monkeypatch, "compile_kb_log_fails", "wiki-compile-kb.py")
+    unusable_log = bundle / "wiki" / "log-directory"
+    unusable_log.mkdir()
+    monkeypatch.setattr(kb, "LOG_MD", unusable_log)
+    monkeypatch.setattr(kb, "compile_article", lambda *_: ([], None))
+
+    assert kb.main([]) == 0
+    state = json.loads((bundle / "wiki" / ".processed.json").read_text(encoding="utf-8"))
+    assert state["compile_kb"]["processed"] == ["articles/first.md", "articles/second.md"]
+    errors = capsys.readouterr().err
+    assert "wiki log not written for articles/first.md" in errors
+    assert "wiki log not written for articles/second.md" in errors
 
 
 def test_replay_is_scoped_to_its_project_and_previews_without_changes(bundle: Path):
@@ -907,6 +927,7 @@ def test_flush_respects_allowlist(bundle: Path, tmp_path: Path):
         f"off-list project leaked past the allowlist: {processed}"
 
 
+@pytest.mark.integration  # The full multi-process pipeline exceeded one second on Windows.
 def test_wiki_pipeline_runs_phases_in_order(bundle: Path, tmp_path: Path):
     """wiki-pipeline.py runs flush -> compile -> index in one process, in that
     order, and exits 0 (F6 orchestrator)."""

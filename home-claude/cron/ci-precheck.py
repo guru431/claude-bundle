@@ -41,7 +41,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 for _stream in (sys.stdout, sys.stderr):
@@ -256,15 +255,8 @@ def _run_contract_command(bash: str, cmd: str, cwd: Path) -> subprocess.Complete
 
 
 def _failed_test_output(stdout: str, stderr: str) -> str:
-    """Keep complete failure output locally before shortening the console report."""
-    tail = "\n".join((stdout + stderr).strip().splitlines()[-25:])
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="ci-precheck-",
-                                         suffix=".log", delete=False) as log:
-            log.write(f"=== stdout ===\n{stdout}\n=== stderr ===\n{stderr}")
-    except OSError as exc:
-        return f"Could not save full output ({type(exc).__name__})\n{tail}"
-    return f"Full output: {log.name}\n{tail}"
+    """Include early failure details in the report without creating a log file."""
+    return f"=== stdout ===\n{stdout}\n=== stderr ===\n{stderr}"
 
 
 def _contract_fast_tests(repo: Path, suites: list[dict]) -> Result:
@@ -288,11 +280,12 @@ def _contract_fast_tests(repo: Path, suites: list[dict]) -> Result:
     return Result("fast tests", "ok", "; ".join(passed))
 
 
-def check_fast_tests(repo: Path) -> Result:
+def check_fast_tests(repo: Path, contract: dict | None = None) -> Result:
     # The contract first: the bare `pytest -q` below drops the flags of a `fast`
     # command — this repository's `-n auto` among them, without which its suite
     # ran serially, twice over its budget.
-    suites = [s for s in project_contract(repo)["suites"] if isinstance(s.get("fast"), str)]
+    contract = project_contract(repo) if contract is None else contract
+    suites = [s for s in contract["suites"] if isinstance(s.get("fast"), str)]
     if suites:
         return _contract_fast_tests(repo, suites)
     cmd = _test_command(repo)
@@ -314,7 +307,7 @@ def check_fast_tests(repo: Path) -> Result:
     return Result("fast tests", "fail", _failed_test_output(done.stdout, done.stderr))
 
 
-def check_project_guards(repo: Path) -> Result:
+def check_project_guards(repo: Path, contract: dict | None = None) -> Result:
     """The project's own guards — the `precheck` commands of its contract suites.
 
     The gate does not repeat a project's CI steps, so a red one was visible only
@@ -322,7 +315,7 @@ def check_project_guards(repo: Path) -> Result:
     `check-env-ref.py`, a guard no check here ran. Which guards matter is the
     project's to say, so the list lives next to its test commands.
     """
-    contract = project_contract(repo)
+    contract = project_contract(repo) if contract is None else contract
     if contract.get("unread"):
         return Result("project guards", "skip",
                       f"the test contract could not be read ({contract['unread']})")
@@ -498,9 +491,15 @@ def run_checks(repo: Path) -> list[Result]:
     traceback's rc 1 as "CI would be red on these commits".
     """
     results = []
+    contract = None
     for check in CHECKS:
         try:
-            results.append(check(repo))
+            if check in (check_fast_tests, check_project_guards):
+                if contract is None:
+                    contract = project_contract(repo)
+                results.append(check(repo, contract))
+            else:
+                results.append(check(repo))
         except (OSError, subprocess.TimeoutExpired) as exc:
             why = (f"did not finish in {exc.timeout:g}s"
                    if isinstance(exc, subprocess.TimeoutExpired)

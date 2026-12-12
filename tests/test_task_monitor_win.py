@@ -341,6 +341,35 @@ def test_a_snapshot_left_by_a_killed_run_is_put_back(tmp_path: Path, bash: str):
     assert "seen-state" in log.read_text(encoding="utf-8")
 
 
+@pytest.mark.integration  # Launches Git Bash and executes the shell monitor's terminal stage.
+@pytest.mark.parametrize(("measure_rc", "alert", "send_rc", "expected_rc", "delivery"), [
+    (1, "measurement failed", 0, 1, "ok"),
+    (0, "task failed", 1, 1, "failed"),
+    (0, "", 1, 0, "n/a"),
+])
+def test_terminal_record_reports_delivery_separately_from_exit_code(
+        tmp_path, bash, measure_rc, alert, send_rc, expected_rc, delivery):
+    """Run the monitor's terminal stage with a fake sender and ledger."""
+    stage = SCRIPT.read_text(encoding="utf-8").split(
+        "# --- Alert to Telegram if anything accumulated ---\n", 1)[1]
+    script = tmp_path / "terminal.sh"
+    script.write_text(
+        f'CRON_DIR="{tmp_path.as_posix()}"\nHOME="$CRON_DIR"\n'
+        f'BASH_BIN=fake_sender\nfake_sender() {{ return {send_rc}; }}\n'
+        'PYTHON=fake_ledger\nfake_ledger() { printf \'%s\\n\' "$@" > "$CRON_DIR/runs.args"; }\n'
+        'date() { printf \'12:00:00\\n\'; }\n'
+        'LOG_FILE="$CRON_DIR/monitor.log"\nSEEN_BACKUP="$CRON_DIR/seen.bak"\nSEEN_STATE="$CRON_DIR/seen"\n'
+        f'MONITOR_RC={measure_rc}\nTASK_FAIL_COUNT=0\nALERTS="{alert}"\nMONITOR_PULSE_URL=\n' + stage,
+        encoding="utf-8", newline="\n")
+
+    run = subprocess.run([bash, script.as_posix()], capture_output=True, text=True, timeout=30)
+
+    assert run.returncode == expected_rc, run.stderr
+    args = (tmp_path / "runs.args").read_text(encoding="utf-8").splitlines()
+    assert args[args.index("--rc") + 1] == str(expected_rc)
+    assert args[args.index("--delivery") + 1] == delivery
+
+
 # ── the session-0 path policy (Password and S4U tasks) ───────────────────────
 
 LAUNCHER_ARGS = '//B //nologo "C:\\bundle\\bin\\_run-hidden.vbs" bash '

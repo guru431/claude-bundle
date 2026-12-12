@@ -679,7 +679,7 @@ if ($py -and -not $deployed) {
 if ($py) {
     $mp = Join-Path $root 'scripts/mcp-probe.py'
     if (Test-Path $mp) {
-        $out = Invoke-Checked { & $py $mp --check-wrappers }
+        $out = Invoke-Checked { & $py $mp --check-wrappers --declarations-only }
         if ($script:lastRc -eq 0) { Ok "MCP declarations: no resolver wrappers" }
         else { Warn "MCP declarations use resolver wrappers (npx -y / uv run):`n$out" }
     }

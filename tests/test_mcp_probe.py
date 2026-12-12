@@ -247,6 +247,30 @@ def test_a_process_list_without_command_lines_is_not_a_clean_result(monkeypatch,
     assert "NOT a verified result" in capsys.readouterr().err
 
 
+def test_process_audit_checks_the_resolver_command(monkeypatch):
+    mod = _load()
+    lines = [
+        'editor readme about mcp and npx usage',
+        '"C:/Program Files/nodejs/node.exe" "C:/nodejs/npx-cli.js" -y some-mcp-server',
+        'uv run some-mcp-server',
+    ]
+    monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **_: subprocess.CompletedProcess(
+        cmd, 0, stdout="\n".join(lines), stderr=""))
+    assert mod.running_wrappers() == lines[1:]
+
+
+def test_declaration_only_audit_skips_the_process_inventory(tmp_path, monkeypatch, capsys):
+    mod = _load()
+    config = tmp_path / ".mcp.json"
+    config.write_text('{"mcpServers": {}}', encoding="utf-8")
+    monkeypatch.setattr(mod, "running_wrappers",
+                        lambda: pytest.fail("self-test audit enumerated processes"))
+    monkeypatch.setattr(sys, "argv", ["mcp-probe.py", "--check-wrappers",
+                                      "--declarations-only", str(config)])
+    assert mod.main() == 0
+    assert "no resolver wrappers found" in capsys.readouterr().out
+
+
 def test_the_audit_fails_on_a_cmd_wrapped_npx(tmp_path, monkeypatch, capsys):
     mod = _load()
     # Enumerating live processes spawns PowerShell or ps; not what is tested here.

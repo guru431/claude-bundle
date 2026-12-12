@@ -788,6 +788,7 @@ fi
 
 # --- Alert to Telegram if anything accumulated ---
 echo "TRACE: stage=alert $(date '+%H:%M:%S')" >> "$LOG_FILE"
+DELIVERY=n/a
 if [ -n "$ALERTS" ]; then
     if [ "$TASK_FAIL_COUNT" -gt 0 ]; then
         HEADER="Task Scheduler: $TASK_FAIL_COUNT failed task(s)"
@@ -810,11 +811,13 @@ if [ -n "$ALERTS" ]; then
     "$BASH_BIN" "$CRON_DIR/telegram-send.sh" "$ALERT_MSG" >>"$LOG_FILE" 2>&1
     TG_RC=$?
     if [ "$TG_RC" -eq 0 ]; then
+        DELIVERY=ok
         echo "Alert sent to Telegram" >> "$LOG_FILE"
     else
         # "Alert sent" used to be logged unconditionally — a failed delivery
         # read as a delivered one, which is the worst outcome for a monitor.
         echo "ALERT DELIVERY FAILED: telegram-send.sh exited $TG_RC — alert NOT delivered" >> "$LOG_FILE"
+        DELIVERY=failed
         MONITOR_RC=1
         # Nothing in this alert was actually reported, so the seen-state goes
         # back to what it was before the run: tomorrow's run sends it again
@@ -847,12 +850,11 @@ fi
 
 echo "=== End Task Monitor $(date '+%H:%M:%S') ===" >> "$LOG_FILE"
 
-# Terminal ledger record (cron/runs.py). delivery carries whether the alert
-# actually reached Telegram — for a monitor, an undelivered alert is the only
-# failure that matters, and it is exactly the one that looks like success.
+# Terminal ledger record (cron/runs.py). The monitor exit code covers both
+# measurement and delivery failures. The delivery field records Telegram alone.
 "$PYTHON" "$CRON_DIR/runs.py" record \
     --task ClaudeTaskMonitor --rc "$MONITOR_RC" --artifact "$LOG_FILE" \
-    --delivery "$([ "$MONITOR_RC" -eq 0 ] && echo ok || echo failed)" \
+    --delivery "$DELIVERY" \
     >>"$LOG_FILE" 2>&1 || true
 
 exit "$MONITOR_RC"

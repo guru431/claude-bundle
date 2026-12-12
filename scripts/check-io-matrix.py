@@ -47,6 +47,8 @@ import re
 import sys
 from pathlib import Path
 
+from lib.registry import read_registry_tasks
+
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = ROOT / "home-claude" / "cron" / "registry.yaml"
 ARCH = ROOT / "docs" / "cron-architecture.md"
@@ -68,26 +70,7 @@ TASK_NAME_RE = re.compile(r"`(Claude\w+)`")
 
 def registry_tasks() -> list[dict]:
     """[{name, script, enabled}] — PyYAML when available, else a line parser."""
-    text = REGISTRY.read_text(encoding="utf-8")
-    try:
-        import yaml
-        return [t for t in yaml.safe_load(text)["tasks"] if isinstance(t, dict)]
-    except Exception:
-        tasks: list[dict] = []
-        for raw in text.splitlines():
-            m = re.match(r"^\s*-\s+name:\s*(.+?)\s*$", raw)
-            if m:
-                tasks.append({"name": m.group(1).strip().strip("'\""), "script": "",
-                              "enabled": True})
-                continue
-            if not tasks:
-                continue
-            m = re.match(r"^\s*script:\s*(.+?)\s*$", raw)
-            if m:
-                tasks[-1]["script"] = m.group(1).strip().strip("'\"")
-            if re.match(r"^\s*enabled:\s*false\s*$", raw):
-                tasks[-1]["enabled"] = False
-        return tasks
+    return read_registry_tasks(REGISTRY)
 
 
 def script_path(script: str) -> Path | None:

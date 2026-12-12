@@ -465,6 +465,30 @@ function Quote-Arg([string]$a) {
 # ordinary paths, so no task is re-registered just for a quoting change.
 function Quote-Path([string]$p) { return '"' + ($p -replace '"', '""') + '"' }
 
+# In kind=exec, inspect a leading script path without consuming the remaining
+# arguments. Existing registries can also give an unquoted path with spaces as
+# the entire scalar, so keep that interpretation when it names an existing path.
+function Get-ExecScriptPath([string]$commandLine) {
+    $line = $commandLine.TrimStart()
+    if ($line -notmatch '^(?:"(?<path>[^"]+)"|(?<path>[^"\s]+))(?=\s|$)') { return $null }
+    $path = $Matches.path
+    if ($path -match '^[-/]') { return $null }
+    if ($line.StartsWith('"') -or $path -eq $line) {
+        if ($path -match '[\\/]') { return $path }
+        return $null
+    }
+    if ($line -notmatch '[\\/]') { return $null }
+    if (Test-Path -LiteralPath $line -ErrorAction SilentlyContinue) { return $line }
+    # A switch or an existing script file disambiguates an unquoted command
+    # line. Keep checking the whole value for an absent standalone path.
+    if ($path -match '[\\/]' -and
+        ($line.Substring($path.Length) -match '^\s+[-/]' -or
+         (Test-Path -LiteralPath $path -PathType Leaf -ErrorAction SilentlyContinue))) {
+        return $path
+    }
+    return $line
+}
+
 # ── action builder ───────────────────────────────────────────────────────────
 # kind=bash|python|cmd  → wscript.exe + local _run-hidden.vbs (hidden window)
 # kind=vbs              → wscript.exe <script.vbs>
@@ -488,19 +512,20 @@ function Build-Action([hashtable]$task, [string]$launcher) {
     }
     if ($kind -eq 'exec') {
         if (-not $task.execute) { throw "kind=exec requires 'execute:' field in task $($task.name)" }
-        # For kind=exec `script:` holds the ARGUMENTS, and they are optional —
-        # a daemon may take none. Quoting an absent value produced a literal
-        # empty '""' argument, which some executables parse as a real (empty)
-        # positional parameter rather than ignoring it.
-        $execArgs = if (-not $script) { '' } elseif ($script -match '^/' -or $script -match '\s/c\s') { $script } else { '"' + ($script -replace '"', '""') + '"' }
-        return @{ execute=$task.execute; arguments=(($execArgs + $rest).TrimStart()); work_dir=$null }
+        $scriptPath = Get-ExecScriptPath $script
+        # Preserve a leading path and its argument tail as a command line.
+        # A standalone script path still gets the quoting used by older registries.
+        $execArgs = if (-not $script) { '' }
+            elseif (($scriptPath -and $scriptPath -ne $script) -or $script -match '^/' -or $script -match '\s/c\s') { $script }
+            else { Quote-Path $script }
+        return @{ execute=$task.execute; arguments=(($execArgs + $rest).TrimStart()); script_path=$scriptPath; work_dir=$null }
     }
     if ($kind -eq 'vbs') {
-        return @{ execute='wscript.exe'; arguments=($script:WSCRIPT_FLAGS + ' ' + (Quote-Path $script) + $rest); work_dir=$null }
+        return @{ execute='wscript.exe'; arguments=($script:WSCRIPT_FLAGS + ' ' + (Quote-Path $script) + $rest); script_path=$script; work_dir=$null }
     }
     if ($kind -eq 'python_local') {
         $pythonExe = Get-PythonExe
-        return @{ execute=$pythonExe; arguments=((Quote-Path $script) + $rest); work_dir=$null }
+        return @{ execute=$pythonExe; arguments=((Quote-Path $script) + $rest); script_path=$script; work_dir=$null }
     }
     # The launcher keeps a bash/python task's stderr in cron\logs\task-stderr\.
     # An AtStartup/AtLogOn task runs until the next reboot and its file would grow
@@ -509,7 +534,7 @@ function Build-Action([hashtable]$task, [string]$launcher) {
     if (@('bash', 'python') -contains $kind -and @('AtStartup', 'AtLogOn') -contains "$($task.trigger)") {
         $mode = "$kind-daemon"
     }
-    return @{ execute='wscript.exe'; arguments=($script:WSCRIPT_FLAGS + ' ' + (Quote-Path $launcher) + ' ' + $mode + ' ' + (Quote-Path $script) + $rest); work_dir=$null }
+    return @{ execute='wscript.exe'; arguments=($script:WSCRIPT_FLAGS + ' ' + (Quote-Path $launcher) + ' ' + $mode + ' ' + (Quote-Path $script) + $rest); script_path=$script; work_dir=$null }
 }
 
 # ── compare current vs wanted ────────────────────────────────────────────────
@@ -674,8 +699,8 @@ function Test-PathOnMappedDrive([string]$path) {
 # in the list, so `launcher:` on a mapped drive registered a Password task that
 # exits 127 in session 0: the very layout the launcher redistribution below is
 # there to handle, and the one case this predicate did not see.
-function Get-TaskRunPaths([hashtable]$task, [string]$launcher, [string]$wantedExec) {
-    $paths = @($task.script, $task.execute, $wantedExec)
+function Get-TaskRunPaths([hashtable]$task, [string]$launcher, [hashtable]$action) {
+    $paths = @($action.script_path, $task.execute, $action.execute)
     if (@('vbs', 'python_local', 'exec') -notcontains "$($task.kind)") { $paths += $launcher }
     return @($paths | Where-Object { $_ })
 }
@@ -687,9 +712,9 @@ function Get-TaskRunPaths([hashtable]$task, [string]$launcher, [string]$wantedEx
 # is as unreachable to it as a mapped drive is. Registering such a task succeeds;
 # every run then fails without a log — and the monitor that would report it runs
 # from the same tree. So this is where the task is refused.
-function Get-SessionZeroProblem([hashtable]$task, [string]$launcher, [string]$wantedExec, [string]$logonType) {
+function Get-SessionZeroProblem([hashtable]$task, [string]$launcher, [hashtable]$action, [string]$logonType) {
     if ($logonType -eq 'Interactive') { return $null }
-    $paths = Get-TaskRunPaths $task $launcher $wantedExec
+    $paths = Get-TaskRunPaths $task $launcher $action
     $mapped = $paths | Where-Object { Test-PathOnMappedDrive $_ } | Select-Object -First 1
     if ($mapped) {
         $fix = if ($logonType -eq 'S4U') { 'Use a local C:\ path.' } else { 'Use a local C:\ path or a UNC \\host\share path.' }
@@ -941,7 +966,7 @@ foreach ($task in $reg.tasks) {
 
     # Fail-loud on the mapped-drive + session-0 footgun (see Get-SessionZeroProblem).
     # claude-task-monitor.sh is only a daily backstop; this is primary enforcement.
-    $sessionZeroProblem = Get-SessionZeroProblem $task $launcher $wantedExec $logonType
+    $sessionZeroProblem = Get-SessionZeroProblem $task $launcher $actionInfo $logonType
     if ($sessionZeroProblem) {
         Write-Host $sessionZeroProblem -ForegroundColor DarkYellow
         Add-PlanRow $task.name skip @() session-zero-path
@@ -953,14 +978,10 @@ foreach ($task in $reg.tasks) {
     # there produces a perfectly valid scheduled task that fails every night with
     # exit 127 and writes no log — a "registered successfully" that never ran.
     # Checked here, at registration, where the answer is still actionable.
-    # For kind=exec `script:` is the ARGUMENTS (Build-Action): a path only when it
-    # is not a switch. `/c ...` or `--out=C:\logs\x` was refused as a missing
-    # file; the script an interpreter runs (`C:\svc\server.py`) is still checked.
+    # Build-Action has already separated an exec script path from its arguments.
     $targets = @()
     if ($task.kind -eq 'exec') { $targets += $task.execute }
-    if ($task.script -and -not ($task.kind -eq 'exec' -and "$($task.script)" -match '^[-/]')) {
-        $targets += $task.script
-    }
+    $targets += $actionInfo.script_path
     $missing = $targets | Where-Object {
         $_ -and ($_ -match '[\\/]') -and -not (Test-Path -LiteralPath $_)
     } | Select-Object -First 1

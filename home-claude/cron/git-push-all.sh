@@ -338,20 +338,32 @@ guard_secrets_preview() {
 }scan-error: git diff --name-only failed, so the names of new files were NOT checked"
         added=""
     fi
-    bad=$(printf '%s\n%s\n' "$added" "$untracked" | secret_scan_paths)
-    if [ -n "$bad" ]; then
+    scan_rc=0
+    bad=$(printf '%s\n%s\n' "$added" "$untracked" | secret_scan_paths) || scan_rc=$?
+    if [ "$scan_rc" -gt 1 ]; then
+        hits="${hits:+$hits
+}scan-error: secret_scan_paths failed, so new paths were NOT checked"
+    elif [ -n "$bad" ]; then
         echo "[$label] [DRY] sensitive path(s) in the working tree — the real run WOULD FAIL this repo:" >> "$LOG_FILE"
         printf '%s\n' "$bad" | sed 's/^/    /' >> "$LOG_FILE"
     fi
     while IFS= read -r f; do
         [ -n "$f" ] && [ -f "$f" ] || continue
         # A new file is entirely "added" — scan its raw contents.
-        fhits=$(secret_scan_text < "$f")
-        [ -n "$fhits" ] && hits="${hits:+$hits
+        scan_rc=0
+        { fhits=$(secret_scan_text) || scan_rc=$?; } < "$f" || scan_rc=2
+        if [ "$scan_rc" -gt 1 ]; then
+            hits="${hits:+$hits
+}$f: scan-error: secret_scan_text failed, so the file was NOT scanned"
+        elif [ -n "$fhits" ]; then
+            hits="${hits:+$hits
 }$f: $fhits"
+        fi
     done <<< "$untracked"
     if [ -z "$hits" ]; then
-        echo "[$label] [DRY] staged secret-scan: clean" >> "$LOG_FILE"
+        if [ -z "$bad" ]; then
+            echo "[$label] [DRY] staged secret-scan: clean" >> "$LOG_FILE"
+        fi
         return 0
     fi
     echo "[$label] [DRY] staged secret-scan: REPO WOULD BE BLOCKED:" >> "$LOG_FILE"

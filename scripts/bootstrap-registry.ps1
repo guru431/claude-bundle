@@ -174,12 +174,18 @@ $deployRoot = $InstallPath
 $envFile = Join-Path $deployRoot '.env'
 $manifest = Join-Path $deployRoot 'bundle.local.yaml'
 if ((Test-Path $envFile) -and (Test-Path $manifest)) {
-    $line = (Get-Content $manifest -Encoding UTF8 |
-             Where-Object { $_ -match '^\s*projects_root\s*:\s*(\S.*)$' } |
-             Select-Object -First 1)
-    if ($line -and $line -match '^\s*projects_root\s*:\s*(\S.*?)\s*$') {
-        $rootVal = $Matches[1].Trim('"', "'")
-        if ($rootVal -and $rootVal -notmatch '^<') {
+    $manifestLines = Get-Content -LiteralPath $manifest -Encoding UTF8
+    # Match the document's top-level indentation so a nested key cannot be
+    # mistaken for the projects root, even in an indented manifest.
+    $first = $manifestLines | Where-Object { $_ -notmatch '^\s*(?:$|[#%]|---(?:\s|$))' } |
+        Select-Object -First 1
+    $indent = [regex]::Match([string]$first, '^ *').Value
+    $key = '^' + $indent + 'projects_root\s*:'
+    $raw = $manifestLines | Where-Object { $_ -cmatch $key } | Select-Object -First 1
+    $line = Remove-Comment $raw
+    if ($line -cmatch ($key + '\s*(\S.*?)\s*$') -and $Matches[1] -notmatch '^(null|~)$') {
+        $rootVal = Unwrap-Value $Matches[1]
+        if ($rootVal -is [string] -and $rootVal -and $rootVal -notmatch '^<') {
             # Keep the lock file: deleting it after release can let two callers
             # lock different files. The OS releases this lock even after a crash.
             $envLock = [System.IO.File]::Open("$envFile.lock", 'OpenOrCreate', 'ReadWrite', 'None')

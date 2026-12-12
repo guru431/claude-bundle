@@ -45,6 +45,29 @@ def test_status_survives_a_malformed_backend_host(tmp_path: Path, var: str, url:
     assert f"Before: custom  ({url})" in r.stdout, r.stdout
 
 
+@pytest.mark.integration  # Two native PowerShell runs cover status and the write path.
+def test_malformed_settings_report_unknown_and_preserve_both_files(tmp_path: Path):
+    project = tmp_path / "project"
+    settings = project / ".claude" / "settings.local.json"
+    settings.parent.mkdir(parents=True)
+    malformed = b'{"permissions": {"allow": ["Bash(example)"]}, "env": {"key": "private-value"'
+    settings.write_bytes(malformed)
+    backup = settings.with_suffix(".json.bak")
+    backup.write_bytes(b'{"permissions": {"deny": ["Bash(example)"]}}')
+    expected_backup = backup.read_bytes()
+
+    status = _switch(project, "status")
+    assert status.returncode == 0, status.stdout + status.stderr
+    assert "Before: unknown (invalid settings)" in status.stdout
+    assert "settings.local.json.bak" in status.stdout
+    assert "private-value" not in status.stdout + status.stderr
+
+    switch = _switch(project, "anthropic")
+    assert switch.returncode == 2, switch.stdout + switch.stderr
+    assert settings.read_bytes() == malformed
+    assert backup.read_bytes() == expected_backup
+
+
 @pytest.mark.integration  # The IPv6 matrix starts the native switcher for each backend.
 @pytest.mark.parametrize("var, url, mode", [
     ("OLLAMA_HOST", "http://[::1]:11434", "ollama-local"),

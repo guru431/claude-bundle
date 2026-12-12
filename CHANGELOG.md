@@ -5,6 +5,21 @@ are date-headed and predate the `VERSION` file.
 
 ## [Unreleased]
 
+- Budgeted Telegram and Matrix retries using the sender's dotenv settings.
+  Windows task-monitor records distinguish delivery from measurement failures.
+- Made publication previews report failed secret scans. The local CI gate
+  loads the test contract once and reports complete failure output in place.
+  Documentation guards agree on disabled registry tasks without PyYAML.
+  The environment reference includes settings read through forwarding helpers.
+- Made the MCP self-test audit declarations independently of running processes.
+  The process inventory identifies the resolver from the launch command.
+- Fixed project-root comments during registry bootstrap, interpreter script
+  paths with arguments, and the systemd startup repeat diagnostic.
+- Kept AGENTS.md sync previews read-only in project directories, continued KB
+  batches when the wiki journal could not be written, and made the switcher
+  report invalid JSON with recovery instructions while preserving settings.
+- Assigned six measured Windows CLI scenarios to the integration suite.
+
 - Split discovered fast and full test-sweep results and preserve earlier
   findings until a full rerun can reconcile them.
 - Added local Matrix queue, wiki retention, profile path, Codex backlog
@@ -73,11 +88,6 @@ are date-headed and predate the `VERSION` file.
   explicit worker settings. Hook fixtures reuse isolated source copies without
   checkout logs, state or bytecode caches; test coverage and time limits stay
   unchanged.
-
-- Ported from the meta-repo: failed fast-test checks keep complete stdout and
-  stderr in a local temporary file and report its path before the short tail.
-  Contract and config-based commands retain their existing blocking behavior.
-  Checked and not ported: installation-specific test registries and commands.
 
 - Added offline preview/apply for structured wiki rejection records, with
   source/target fingerprints, an exact-review receipt, conflict detection,

@@ -93,7 +93,8 @@ $launcher = 'M:\bundle\bin\_run-hidden.vbs'
 foreach ($kind in @('bash', 'python', 'cmd', 'vbs', 'python_local', 'exec')) {
     $task = @{ kind = $kind; script = 'C:\bundle\cron\job.sh'; execute = $null }
     $exec = if ($kind -eq 'python_local') { 'C:\Python\python.exe' } else { 'wscript.exe' }
-    $bad = Get-TaskRunPaths $task $launcher $exec | Where-Object { Test-PathOnMappedDrive $_ } | Select-Object -First 1
+    $action = @{ execute = $exec; script_path = $task.script }
+    $bad = Get-TaskRunPaths $task $launcher $action | Where-Object { Test-PathOnMappedDrive $_ } | Select-Object -First 1
     Write-Output ("{0}={1}" -f $kind, $bad)
 }
 """
@@ -127,7 +128,8 @@ $cases = [ordered]@{
 }
 foreach ($k in $cases.Keys) {
     $c = $cases[$k]
-    Write-Output ("{0}|{1}" -f $k, (Get-SessionZeroProblem $c[0] $c[1] 'wscript.exe' $c[2]))
+    $action = @{ execute = 'wscript.exe'; script_path = $c[0].script }
+    Write-Output ("{0}|{1}" -f $k, (Get-SessionZeroProblem $c[0] $c[1] $action $c[2]))
 }
 """
     r = run_ps(code, tmp_path)
@@ -491,12 +493,18 @@ def test_a_posix_only_task_does_not_make_the_sync_partial(tmp_path: Path):
 
 
 @windows_only
-@pytest.mark.integration   # ~1.6 s: loading the ScheduledTasks module dominates
+@pytest.mark.integration   # exercises full -DryRun in Windows PowerShell
 def test_the_arguments_of_an_exec_task_are_not_a_target_to_find(tmp_path: Path):
-    """For kind=exec `script:` holds the arguments, and the target check took
-    them for a path: `--out=C:\\logs\\x` was "[skipped: missing target]". The
-    script an interpreter runs is a path, and a missing one is still refused."""
-    switch, script = (f"ClaudeBundleTest-{uuid.uuid4().hex[:12]}" for _ in range(2))
+    """Only the script token of an interpreter's command line is a target."""
+    switch, missing, plain, quoted, legacy, missing_legacy, no_args = (
+        f"ClaudeBundleTest-{case}" for case in range(7))
+    server = r".\server.py"
+    absent = r".\nowhere\server.py"
+    (tmp_path / server).touch()
+    server_with_spaces = tmp_path / "local server.py"
+    server_with_spaces.touch()
+    absent_with_spaces = tmp_path / "existing folder" / "server.py"
+    (tmp_path / "existing").mkdir()
     task = ("  - name: {name}\n"
             "    kind: exec\n"
             f"    execute: {sys.executable}\n"
@@ -505,11 +513,27 @@ def test_the_arguments_of_an_exec_task_are_not_a_target_to_find(tmp_path: Path):
             "    timeout_hours: 1\n")
     reg = _deployment(tmp_path, (
         task.format(name=switch, script=f"--out={tmp_path / 'nowhere' / 'x.log'}")
-        + task.format(name=script, script=tmp_path / "nowhere" / "server.py")))
+        + task.format(name=missing, script=f"{absent} --port 8080")
+        + task.format(name=plain, script=f"{server} --port 8080")
+        + task.format(name=quoted, script=f"""'"{server_with_spaces}" --port 8080'""")
+        + task.format(name=legacy, script=server_with_spaces)
+        + task.format(name=missing_legacy, script=absent_with_spaces)
+        + task.format(name=no_args, script="")))
     env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path))
-    r = run_ps_file(SYNC, "-DryRun", "-RegistryPath", reg, env=env)
-    assert f"[skipped: missing target] {switch}" not in r.stdout, r.stdout
-    assert f"[skipped: missing target] {script}" in r.stdout, r.stdout
+    code = "function Get-ScheduledTask { return $null }\n" + (
+        f"& {ps_quote(SYNC)} -DryRun -RegistryPath {ps_quote(reg)}\nexit $LASTEXITCODE")
+    r = run_ps(code, tmp_path, cwd=tmp_path, env=env)
+    assert r.returncode == 3, r.stdout + r.stderr
+    for name, path in ((missing, absent), (missing_legacy, absent_with_spaces)):
+        missing_line = next(line for line in r.stdout.splitlines()
+                            if line.startswith(f"[skipped: missing target] {name}"))
+        assert missing_line.endswith(f"'{path}' does not exist"), r.stdout
+    for name in (switch, plain, quoted, legacy, no_args):
+        assert f"[created  ] {name}" in r.stdout, r.stdout
+    assert f'wanted args: {server} --port 8080' in r.stdout, r.stdout
+    assert f'wanted args: "{server_with_spaces}" --port 8080' in r.stdout, r.stdout
+    assert f'wanted args: "{server_with_spaces}"\n' in r.stdout, r.stdout
+    assert f"[created  ] {no_args}\n   wanted exec: {sys.executable}\n   wanted args: \n" in r.stdout, r.stdout
 
 
 @windows_only

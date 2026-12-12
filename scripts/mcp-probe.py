@@ -25,6 +25,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -393,8 +394,17 @@ def running_wrappers() -> list[str]:
               file=sys.stderr)
         return found
     for line in out.splitlines():
-        low = line.lower()
-        if "mcp" in low and ("npx-cli" in low or "npx " in low or "uv run" in low):
+        try:
+            words = shlex.split(line, posix=os.name != "nt")
+        except ValueError:
+            continue
+        if len(words) < 2:
+            continue
+        command, *args = words
+        if not any("mcp" in arg.lower() for arg in args):
+            continue
+        node_npx = _stem(command) == "node" and _stem(args[0]) == "npx-cli.js"
+        if node_npx or is_wrapper({"command": command, "args": args}):
             found.append(line.strip()[:110])
     return found
 
@@ -424,7 +434,7 @@ def disabled_in_project(mcp_json: Path) -> set[str]:
     return names
 
 
-def check_wrappers(configs: list[Path]) -> int:
+def check_wrappers(configs: list[Path], *, declarations_only: bool = False) -> int:
     print("Auditing MCP declarations (nothing is launched)\n")
     problems = 0
     seen = 0
@@ -442,7 +452,7 @@ def check_wrappers(configs: list[Path]) -> int:
                 print(f"  WRAPPER  {name:<14} '{wrapper}' in {where}")
     print(f"\n  checked {seen} declaration(s) in {len(configs)} config(s)")
 
-    live = running_wrappers()
+    live = [] if declarations_only else running_wrappers()
     if live:
         problems += len(live)
         print(f"\n  Wrapper processes currently running ({len(live)}):")
@@ -521,11 +531,15 @@ def main() -> int:
     parser.add_argument("servers", nargs="*", help="probe only these server names")
     parser.add_argument("--check-wrappers", action="store_true",
                         help="audit declarations for npx/uv wrappers, launch nothing")
+    parser.add_argument("--declarations-only", action="store_true",
+                        help="skip the process inventory during --check-wrappers")
     args = parser.parse_args()
 
     if args.check_wrappers:
         configs = [Path(args.config)] if args.config else default_configs()
-        return check_wrappers(configs)
+        return check_wrappers(configs, declarations_only=args.declarations_only)
+    if args.declarations_only:
+        parser.error("--declarations-only requires --check-wrappers")
 
     path = Path(args.config) if args.config else DEFAULT_CONFIG
     if not path.is_file():

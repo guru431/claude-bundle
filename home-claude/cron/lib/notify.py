@@ -46,6 +46,7 @@ from typing import Callable
 from matrix_delivery import (DEFAULT_RETRY_GAPS as DEFAULT_MATRIX_GAPS,
                              PART_BYTES as MATRIX_PART_BYTES,
                              PART_CHARS as MATRIX_PART_CHARS)
+from vault_values import read_env
 
 CRON_DIR = Path(__file__).resolve().parents[1]
 TELEGRAM_SH = CRON_DIR / "telegram-send.sh"
@@ -78,12 +79,9 @@ def find_bash() -> str | None:
     return resolve()
 
 
-def _gaps(var: str = "TELEGRAM_RETRY_GAPS", default: str = DEFAULT_GAPS) -> list[int]:
-    """The sender's retry schedule — TELEGRAM_RETRY_GAPS, read the way the shell
-    reads it (unset = the default, empty = a single attempt). Digits, commas and
-    spaces only, as the shell's check: int() also took "-5" and "+5", which the
-    sender replaces with the default — a shorter wait killed its retries."""
-    raw = os.environ.get(var, default)
+def _gaps(var: str, default: str, dotenv: dict[str, str]) -> list[int]:
+    """Read a retry schedule with the sender's precedence and validation."""
+    raw = os.environ.get(var, dotenv.get(var, default))
     if not re.fullmatch(r"[0-9,\s]*", raw):
         raw = default
     return [int(g) for g in raw.replace(",", " ").split()]
@@ -103,10 +101,15 @@ def timeout_for(text: str) -> int:
     escaped_bytes = len(json.dumps(text, ensure_ascii=False)[1:-1].encode("utf-8"))
     mx_parts = max(1, math.ceil(len(text) / MATRIX_PART_CHARS)
                    + math.ceil(escaped_bytes / (MATRIX_PART_BYTES - 6)) - 1)
-    # Reserve this even when the current environment has no Matrix credentials:
-    # the shell child may load them from .env after this timeout is calculated.
-    return (schedule(_gaps(), parts)
-            + schedule(_gaps("MATRIX_RETRY_GAPS", DEFAULT_MATRIX_GAPS), mx_parts)
+    # telegram-send.sh reads the bundle's .env in the child. Read the same
+    # file without importing its settings into the Python process.
+    dotenv_path = TELEGRAM_SH.parent.parent / ".env"
+    try:
+        dotenv = read_env(dotenv_path.read_text(encoding="utf-8-sig", errors="replace"))
+    except OSError:
+        dotenv = {}
+    return (schedule(_gaps("TELEGRAM_RETRY_GAPS", DEFAULT_GAPS, dotenv), parts)
+            + schedule(_gaps("MATRIX_RETRY_GAPS", DEFAULT_MATRIX_GAPS, dotenv), mx_parts)
             + SLACK_SEC)
 
 

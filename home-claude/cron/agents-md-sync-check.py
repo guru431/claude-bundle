@@ -588,6 +588,9 @@ def check_pair(project: str, claude_path: Path, agents_path: Path,
         if has_open_drift_finding(findings_path, project):
             log(f"  {project}: MISSING AGENTS.md — finding already open, skip", log_path)
             return False, 0, True
+        if is_dry_run():
+            log(f"  {project}: DRY RUN — AGENTS.md is missing; would file a finding", log_path)
+            return False, 0, True
         log(f"  {project}: MISSING AGENTS.md — CLAUDE.md exists but no counterpart", log_path)
         append_to_findings(findings_path, project,
                            "AGENTS.md is missing while CLAUDE.md exists.")
@@ -678,8 +681,10 @@ def check_pair(project: str, claude_path: Path, agents_path: Path,
 def main() -> int:
     ap = argparse.ArgumentParser(description="CLAUDE.md ↔ AGENTS.md sync check")
     ap.add_argument("--project", help="check this project only")
+    # Register the flags for argparse and --help. The shared is_dry_run()
+    # reads sys.argv itself and also honours the manifest's preview window.
     ap.add_argument("--dry-run", "--no-llm", dest="dry_run", action="store_true",
-                    help="print the plan; make no LLM call and edit nothing")
+                    help="preview without LLM calls or project file edits")
     args = ap.parse_args()
 
     # ONE terminal ledger record per run, the crash included (cron/runs.py). The

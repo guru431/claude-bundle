@@ -316,8 +316,8 @@ Unlike Telegram's POST, that PUT can be retried after an ambiguous upload
 without duplicating the event. `MATRIX_RETRY_GAPS` defaults to `10,30` seconds;
 commas or spaces are accepted, and an empty value means one attempt. Matrix
 failures go to stderr; the exit code and `notify.send()` result still report
-Telegram delivery. The Python timeout includes both channels' retry schedules,
-including Matrix credentials loaded by the shell child from `.env`.
+Telegram delivery. The Python timeout includes both channels' retry schedules.
+The environment takes precedence over `.env`, including for empty values.
 
 `cron/lib/matrix_delivery.py` writes masked parts to
 `cron/state/matrix-pending/` before sending. A successful part is removed; a

@@ -325,6 +325,10 @@ def test_env_ref_sees_a_variable_only_powershell_reads(repo: Path):
     ("home-claude/cron/md2pdf-sync.py",
      '\n_NEW = _env_int("MD2PDF_NEW_INT_KNOB", 3, minimum=1)\n',
      "MD2PDF_NEW_INT_KNOB"),
+    # The retention task's wrapper forwards the key to its shared env reader.
+    ("home-claude/cron/log-retention.py",
+     '\n_NEW = _window("WIKI_RETENTION_WRAPPER_KNOB", 7)\n',
+     "WIKI_RETENTION_WRAPPER_KNOB"),
     # `X="${X:-default}"` assigns the name, but from the environment.
     ("home-claude/cron/claude-healthcheck.sh",
      '\nHEALTHCHECK_SELF_DEFAULT_KNOB="${HEALTHCHECK_SELF_DEFAULT_KNOB:-7}"\n',

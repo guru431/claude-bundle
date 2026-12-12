@@ -495,6 +495,29 @@ def test_unknown_cli_flags_stop_before_checking_projects(sync, monkeypatch):
     assert exc.value.code == 2
 
 
+@pytest.mark.parametrize("flag", ["--dry-run", "--no-llm"])
+def test_preview_never_calls_the_provider_or_files_missing_agents(sync, tmp_path,
+                                                                monkeypatch, capsys, flag):
+    for name in ("full", "missing"):
+        project = tmp_path / name
+        project.mkdir()
+        (project / "CLAUDE.md").write_text("# Project\n", encoding="utf-8")
+    agents = tmp_path / "full" / "AGENTS.md"
+    agents.write_text("# Existing rules\n", encoding="utf-8")
+    monkeypatch.setattr(sync, "PROJECTS_ROOT", tmp_path)
+    monkeypatch.setattr(sync, "working_copy_allowed", lambda _: True)
+    monkeypatch.setattr(sync, "llm_call", lambda *a, **k: pytest.fail("preview called the provider"))
+    monkeypatch.setattr(sys, "argv", ["agents-md-sync-check.py", flag])
+
+    assert sync.main() == 0
+    preview = capsys.readouterr().out
+    assert "full: DRY RUN" in preview
+    assert "missing: DRY RUN" in preview
+    assert agents.read_text(encoding="utf-8") == "# Existing rules\n"
+    assert not list(tmp_path.glob("*/FINDINGS.md"))
+    assert not (tmp_path / "missing" / "AGENTS.md").exists()
+
+
 # ── the "no drift" answer ──────────────────────────────────────────────────
 
 @pytest.mark.parametrize("answer", ["OK", "OK.", "OK!", "**OK**", "**OK.**", "`OK`",

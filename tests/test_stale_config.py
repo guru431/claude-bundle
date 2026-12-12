@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 HOME_SRC = ROOT / "home-claude"
 CRON_SRC = HOME_SRC / "cron"
@@ -69,6 +71,7 @@ def test_a_key_written_twice_in_env_is_named_with_the_line_that_wins(tmp_path):
                      "WIKI_RETRY_LIMIT on lines 2 and 5: the first wins"], r.stdout
 
 
+@pytest.mark.integration  # Two CLI runs and a full install fixture exceeded one second on Windows.
 def test_the_doctor_advises_on_old_wiring_without_failing_it(tmp_path):
     """A settings.json that worked yesterday must not fail the self-test after an
     upgrade — so none of this may count as broken."""

@@ -195,10 +195,20 @@ def _is_environ(node: ast.AST) -> bool:
             and isinstance(node.value, ast.Name) and node.value.id == "os")
 
 
-def _env_lookup_arg(node: ast.AST) -> ast.AST | None:
+def _called_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _env_lookup_arg(node: ast.AST, helpers: set[str]) -> ast.AST | None:
     """The key expression of `os.environ.get(k…)`, `os.getenv(k…)` or `os.environ[k]`."""
     if isinstance(node, ast.Call) and node.args:
         func = node.func
+        if _called_name(func) in helpers:
+            return node.args[0]
         if isinstance(func, ast.Attribute) and (
                 (func.attr == "get" and _is_environ(func.value))
                 or (func.attr == "getenv" and isinstance(func.value, ast.Name)
@@ -218,16 +228,22 @@ def env_helpers(trees: list[ast.AST]) -> set[str]:
     every flag utils.py reads through `_env_bool`/`_env_int` and every retention
     window log-retention.py reads through `_window` — two of them missing from
     the template entirely. Found by parsing rather than listed by name, so the
-    next such helper is covered the day it is written.
+    next such helper is covered the day it is written. Follow wrappers such as
+    `_window(var, default)` that pass `var` to another env reader unchanged.
     """
     helpers: set[str] = set()
-    for tree in trees:
-        for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.args.args:
+    functions = [fn for tree in trees for fn in ast.walk(tree)
+                 if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.args.args]
+    previous_count = -1
+    while len(helpers) != previous_count:
+        previous_count = len(helpers)
+        for fn in functions:
+            if fn.name in helpers:
                 continue
             first = fn.args.args[0].arg
+            lookup_args = (_env_lookup_arg(node, helpers) for node in ast.walk(fn))
             if any(isinstance(arg, ast.Name) and arg.id == first
-                   for arg in map(_env_lookup_arg, ast.walk(fn))):
+                   for arg in lookup_args):
                 helpers.add(fn.name)
     return helpers
 
@@ -238,9 +254,7 @@ def helper_reads(tree: ast.AST, helpers: set[str]) -> set[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not node.args:
             continue
-        func = node.func
-        called = func.id if isinstance(func, ast.Name) else \
-            func.attr if isinstance(func, ast.Attribute) else None
+        called = _called_name(node.func)
         arg = node.args[0]
         if called in helpers and isinstance(arg, ast.Constant) \
                 and isinstance(arg.value, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", arg.value):

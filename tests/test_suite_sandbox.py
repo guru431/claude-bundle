@@ -32,31 +32,31 @@ import runs  # noqa: E402
 import utils  # noqa: E402
 
 
-@pytest.mark.parametrize("platform,mode,override,cpus,expected", [
+@pytest.mark.parametrize("platform,mode,override,available,expected", [
     ("win32", "auto", None, 8, 6),
     ("win32", "auto", None, 6, 4),
     ("win32", "auto", None, 2, 2),
     ("linux", "auto", None, 16, 16),
-    ("win32", "logical", None, 16, 32),
-    ("win32", "auto", "6", 16, 6),
+    ("win32", "logical", None, 32, 32),
+    ("win32", "auto", "6", 6, 6),
 ])
 def test_auto_workers_preserve_xdist_overrides(monkeypatch, platform, mode, override,
-                                              cpus, expected):
-    """The project caps xdist's hardware count while keeping explicit settings."""
+                                              available, expected):
+    """The project caps xdist's result while keeping explicit settings."""
     import conftest
-    import psutil
-    from xdist import newhooks, plugin
+    from xdist import newhooks
 
     monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(os, "cpu_count", lambda: cpus * 2)
-    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: cpus * 2 if logical else cpus)
     if override is None:
         monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
     else:
         monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", override)
+    # xdist chooses how to detect CPUs. Supply its hook result directly so
+    # changes to that detection do not affect this test of the bundle's cap.
+    backend = SimpleNamespace(pytest_xdist_auto_num_workers=lambda config: available)
     manager = pytest.PytestPluginManager()
     manager.add_hookspecs(newhooks)
-    manager.register(plugin)
+    manager.register(backend)
     manager.register(conftest)
     config = SimpleNamespace(option=SimpleNamespace(numprocesses=mode))
     assert manager.hook.pytest_xdist_auto_num_workers(config=config) == expected

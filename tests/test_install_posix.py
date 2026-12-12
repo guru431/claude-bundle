@@ -402,12 +402,13 @@ def test_help_and_argument_errors():
 def test_lite_merges_settings_leaves_out_wiki_and_uninstalls_cleanly(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    (home / "settings.json").write_text(json.dumps({"hooks": {"Stop": []}, "language": "ru"}),
-                                        encoding="utf-8")
+    settings_path = home / "settings.json"
+    original_settings = {"hooks": {"Stop": []}, "language": "ru"}
+    settings_path.write_text(json.dumps(original_settings), encoding="utf-8")
     res = _run("install-lite.sh", "--claude-home", _sh(home))
     assert res.returncode == 0, res.out
 
-    settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     assert settings["hooks"] == {"Stop": []} and settings["language"] == "ru"
     assert "permissions" in settings, "the template keys were not merged in"
     assert settings["env"]["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"] == "1"
@@ -427,9 +428,16 @@ def test_lite_merges_settings_leaves_out_wiki_and_uninstalls_cleanly(tmp_path):
     assert diff.returncode == 0 and "unchanged" in diff.out and "Nothing was written" in diff.out
 
     assert _run("uninstall.sh", "--claude-home", _sh(home), "--confirm").returncode == 0
-    left = sorted(p.relative_to(home).as_posix() for p in home.rglob("*")
-                  if p.is_file() and not p.name.startswith("settings.json.bak-"))
-    assert left == ["settings.json", "skills/mine.md"], "uninstall took something of yours, or left its own"
+    index, = home.glob(".bundle-backup-*/backup-index.json")
+    backup_row, = json.loads(index.read_text(encoding="utf-8"))["backups"]
+    backup = Path(backup_row["backup"])
+    assert Path(backup_row["original"]) == settings_path
+    assert json.loads(backup.read_text(encoding="utf-8")) == original_settings
+    assert backup_row["before_sha256"] == _sha(backup)
+    assert backup_row["after_sha256"] == _sha(settings_path)
+    left = {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()}
+    assert left == {"settings.json", "skills/mine.md",
+                    index.relative_to(home).as_posix(), backup.relative_to(home).as_posix()}
 
 
 @pytest.mark.integration

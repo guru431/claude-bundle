@@ -329,6 +329,13 @@ Replay requires the current homeserver and room to match the saved destination,
 and refuses redirects. Parts expire after seven days; sending a new alert or
 applying replay removes expired records. Replay does not call Telegram.
 
+`python cron/bundle-status.py` shows pending, expired and unreadable part
+counts, plus the age of the oldest pending part. The same report lists the
+effective CLI, transcript and pipeline roots with their sources and checks
+the configured command-hook script paths. It also shows the retention
+calendar and review stage of structured wiki rejections. An expiration date
+is when a record becomes eligible for removal by the next retention sweep.
+
 ## Data, cost & publishing per task
 
 Before enabling a task, know what it reaches out to. Everything not
@@ -383,8 +390,19 @@ goes only when `project_allowed(<slug>)` says so — the same policy the
 collectors honor, so a project you skipped after its pages were compiled stays
 home. `tests/test_llm_exit_privacy_contract.py` requires that gate (or a listed
 reason) of every module that calls the LLM.
+The default merge writes a complete `.merged.md` page and a receipt under
+`cron/logs/wiki-conflicts/`. Review that file, then pass its path to
+`wiki-conflict-resolve.py --apply-preview` to apply those exact bytes locally.
+The receipt binds the preview to the original page. Edits to either file
+require a fresh preview.
 
 ### What `ClaudeHealthcheck` actually sends
+
+To inspect disk rules offline, save `df -P -l` output and run
+`bash cron/claude-healthcheck.sh --disk-preview measurements.txt`. Use `-`
+to read from standard input. The report lists each mount, exclusions, free
+space and triggered thresholds. It reads the same local disk settings as the
+scheduled check.
 
 Its prompt is not a bare question — it carries the metrics it just
 collected, and they leave your machine for whichever provider
@@ -710,10 +728,10 @@ Statuses and what the sweep does with them:
 | `timeout` | hung — killed by the sweep, or a hang the runner reported | the same, naming the hung test |
 | `env`, `no-pytest`, `no-tests` | the run says nothing about the tests (a poisoned basetemp, a full disk, a runner that is not there, a `TESTS_ENV <reason>` line) | no finding, and a red suite stays red until a real run says otherwise. A poisoned basetemp is reported to Telegram on every run that hits it; a full disk, a missing runner or a `TESTS_ENV <reason>` line once, on entering the state |
 
-The full level has a state entry (`<suite>@full`) and a finding title
-(`Tests are failing (full): <suite>`) of its own: the daily run does not run
-the integration tests, so its green must not close what the weekly run found.
-A discovered suite keeps its single entry and title for both, as before.
+Contract and discovered suites use a separate state entry (`<suite>@full`)
+and finding title (`Tests are failing (full): <suite>`) for the full run.
+An existing discovery finding with an unknown level stays open until a
+conclusive full rerun. A concurrent fast failure keeps its own finding.
 
 **Contract errors.** An entry the sweep cannot use — not a list, a missing or
 unknown key, an unknown runner, a `cwd` outside the project or not a directory,
@@ -741,6 +759,11 @@ sources are retried. Historical wiki backfill stays disabled unless
 `--history` for Claude/Codex transcripts and `--inventory --json` to inspect
 Codex attribution without an LLM. Setup, cursor details and split-root paths:
 [shared knowledge guide](../home-claude/skills/rules-reference/knowledge-system.md).
+
+`cron/knowledge-search.py --backlog --json` compares the last valid snapshot
+size with the wiki and memory cursors for each permitted project. It includes
+pending bytes, retry counts, the age of the oldest pending snapshot and the
+memory deferral flag. Add `--project` to limit the report.
 
 Every **attributable** source the pipeline reads — JSONL transcripts,
 memory feedback, incidents/sessions, and the `ClaudeMemoryUpdate` task —

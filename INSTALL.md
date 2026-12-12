@@ -73,6 +73,25 @@ longer ships (`removed-from-bundle`). It compares against the sha256s in
 nothing. (`-DryRun` narrates the install *stages*; `-Diff` lists the
 *files*.)
 
+Use `install.ps1 -DiffJson` on Windows or `install.sh --diff --json` on
+POSIX for automation. Each file row includes its root, relative path,
+planned action, backup location type and a flag for changes outside the
+install roots. The report also identifies optional Windows steps.
+
+The installer records backup and installed checksums in
+`.bundle-backup-<stamp>/backup-index.json` when it saves any files. Inspect
+one backup with `install.ps1 -RestorePreview <stamp>` or
+`install.sh --restore-preview <stamp>` (stamp format `YYYYMMDD-HHMMSS`).
+The JSON report marks files ready to restore, already at the original version,
+or in conflict with a later edit. Older backups without installed checksums
+are marked for manual comparison.
+
+To compare scheduler plans, save `sync-tasks.ps1 -PlanJson` on Windows
+and `python scripts/gen-scheduler.py --check --json` on POSIX. Each plan
+reports task names, actions, changed field names and skip reasons. With
+both JSON files available locally, use
+`python scripts/gen-scheduler.py --compare-plans windows.json posix.json`.
+
 ---
 
 # Tier 1 — minimal `~/.claude/` config

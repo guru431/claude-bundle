@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
 import sys
@@ -104,12 +103,32 @@ def _pending_item(path: Path) -> dict:
     if (not isinstance(item, dict)
             or not re.fullmatch(r"alert-[a-f0-9]{32}-[0-9]+", str(item.get("txn", "")))
             or path.stem != item["txn"] or type(item.get("created")) not in (float, int)
-            or not math.isfinite(item["created"])
+            or not 0 <= item["created"] <= 253402300799  # last Unix second representable in year 9999
             or not isinstance(item.get("homeserver"), str) or not isinstance(item.get("room"), str)
             or not isinstance(item.get("body"), str)
             or len(content_bytes(item["body"])) > PART_BYTES + 256):
         raise ValueError("invalid pending part")
     return item
+
+
+def pending_summary(pending: Path = PENDING, *, now: float | None = None) -> dict:
+    """Count queued parts using replay's validation and expiration rule."""
+    now = time.time() if now is None else now
+    counts = {"pending": 0, "expired": 0, "unreadable": 0, "oldest_seconds": None}
+    for path in pending.glob("*.json"):
+        try:
+            age = max(0, now - _pending_item(path)["created"])
+        except FileNotFoundError:
+            continue  # Delivered during the scan.
+        except (OSError, ValueError, TypeError, KeyError):
+            counts["unreadable"] += 1
+            continue
+        if age >= RETENTION_SEC:
+            counts["expired"] += 1
+        else:
+            counts["pending"] += 1
+            counts["oldest_seconds"] = max(counts["oldest_seconds"] or 0, age)
+    return counts
 
 
 def retry_gaps() -> list[int]:

@@ -97,7 +97,9 @@ param(
     [switch]$AllowInsecureHttp,
 
     # Write an `apiKeyHelper` command instead of the key itself. See the header.
-    [switch]$KeyHelper
+    [switch]$KeyHelper,
+
+    [switch]$Preview
 )
 
 $ErrorActionPreference = "Stop"
@@ -615,6 +617,7 @@ function Require-Key([string[]]$names) {
         $k = Get-EnvVar $n
         if ($k) { return $k }
     }
+    if ($Preview) { return "<configured key>" }
     Write-Host "ERROR: env var '$($names -join ' / ')' not set." -ForegroundColor Red
     Write-Host "Set it in your environment, in a .env next to this script, or in ~/.claude/.env (CLAUDE_CONFIG_DIR/.env when that is set)" -ForegroundColor DarkYellow
     Write-Host "See config/llm-providers.example.env for the full list." -ForegroundColor DarkYellow
@@ -735,7 +738,7 @@ function Set-Anthropic($obj) {
     # into `.bak` a moment after this removal, right under the message saying
     # it was gone.
     $bak = $settingsPath + ".bak"
-    if (Test-Path $bak) {
+    if (-not $Preview -and (Test-Path $bak)) {
         try {
             Remove-Item -LiteralPath $bak -Force
             Write-Host "Removed: $bak (a backup of earlier settings, which can hold a provider key)" -ForegroundColor DarkGray
@@ -923,7 +926,7 @@ function Set-Ollama($obj, [string]$modelName) {
     $ollamaUrl = New-BackendUrl $ollamaHost $ollamaPort "OLLAMA_HOST"
 
     # Probe — is Ollama actually reachable?
-    $ollamaUp = Test-TcpPort $ollamaHost $ollamaPort
+    $ollamaUp = $Preview -or (Test-TcpPort $ollamaHost $ollamaPort)
 
     if (-not $ollamaUp) {
         Write-Host "WARN: Ollama not reachable at $ollamaUrl" -ForegroundColor Yellow
@@ -956,7 +959,7 @@ function Set-CCR($obj, [string]$modelName) {
     $ccrUrl  = New-BackendUrl $ccrHost $ccrPort "CCR_HOST"
 
     # Probe — is CCR actually reachable?
-    $ccrUp = Test-TcpPort $ccrHost $ccrPort
+    $ccrUp = $Preview -or (Test-TcpPort $ccrHost $ccrPort)
 
     if (-not $ccrUp) {
         Write-Host "WARN: ccr not reachable at $ccrUrl" -ForegroundColor Yellow
@@ -1114,7 +1117,10 @@ $MINIMAX_ALIASES  = @{ "m3" = "MiniMax-M3"; "m27" = "MiniMax-M2.7"; "3" = "MiniM
 # main
 # ─────────────────────────────────────────────────────────────────────────────
 $cfg = Read-Settings
-$currentMode = Get-CurrentMode $cfg
+$currentMode = if (-not $Preview) { Get-CurrentMode $cfg }
+if ($Preview -and $Mode -in @("menu", "status")) {
+    Write-Error "-Preview requires a target provider mode"
+}
 
 if ($Mode -eq "menu") {
     Show-Menu $currentMode
@@ -1125,7 +1131,7 @@ if ($Mode -eq "menu") {
         return
     }
     $Mode = $action
-} else {
+} elseif (-not $Preview) {
     Write-Host ""
     Write-Host "File:   $settingsPath"
     Write-Host "Before: $currentMode"
@@ -1146,7 +1152,7 @@ if ($KeyHelper -and $Mode -eq "cleaner-sub") {
 
 # We are going to write — create the target dir now (not earlier, so "status"
 # has no side effects).
-if (-not (Test-Path $settingsDir)) { New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null }
+if (-not $Preview -and -not (Test-Path $settingsDir)) { New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null }
 
 # CCR / DeepSeek / MiniMax need a model — either from $Model arg or interactive
 if ($Mode -eq "ccr" -and [string]::IsNullOrWhiteSpace($Model)) {
@@ -1209,10 +1215,28 @@ if ($Mode -eq "ollama") {
     }
 }
 
+function Get-SettingValues($config) {
+    $values = @{}
+    foreach ($prop in $config.PSObject.Properties) {
+        if ($prop.Name -ne 'env') {
+            $values[$prop.Name] = ConvertTo-Json -InputObject $prop.Value -Depth 100 -Compress
+        }
+    }
+    if ($null -ne $config.env) {
+        foreach ($prop in $config.env.PSObject.Properties) {
+            $values["env.$($prop.Name)"] = ConvertTo-Json -InputObject $prop.Value -Depth 100 -Compress
+        }
+    }
+    return $values
+}
+
+if ($Preview) { $beforeValues = Get-SettingValues $cfg }
+
 # Seed default permissions if the file has none yet (existing ones are kept)
 $cfg = Set-Permissions $cfg
 
-# Apply env block per mode
+# Apply the same in-memory settings in preview and write modes.
+$selectMode = {
 switch ($Mode) {
     "anthropic" { $cfg = Set-Anthropic $cfg }
     "deepseek"  { $cfg = Set-DeepseekDirect $cfg $Model }
@@ -1223,6 +1247,10 @@ switch ($Mode) {
     "cleaner"   { $cfg = Set-Cleaner $cfg $Model }
     "cleaner-sub" { $cfg = Set-CleanerSubscription $cfg }
 }
+$cfg
+}
+if ($Preview) { $cfg = & $selectMode 6>$null }
+else { $cfg = & $selectMode }
 
 # `anthropic` and `ollama` involve no provider key, so neither calls
 # Set-KeyHelper — but the switcher still owns `apiKeyHelper`, and one left by an
@@ -1240,6 +1268,21 @@ if ($null -ne $cfg) {
 # activated — don't write the config then (Claude Code would fail every request).
 # Exit nonzero so callers/CI can tell "backend down" from a successful switch.
 if ($null -eq $cfg) { exit 4 }
+
+if ($Preview) {
+    $modelLabel = if ($cfg.env.ANTHROPIC_MODEL) { [string]$cfg.env.ANTHROPIC_MODEL } else { 'default' }
+    Write-Output "File: $settingsPath"
+    Write-Output "Target: $Mode, model: $modelLabel"
+    $afterValues = Get-SettingValues $cfg
+    foreach ($key in (@($beforeValues.Keys) + @($afterValues.Keys) | Sort-Object -Unique)) {
+        $action = if (-not $beforeValues.ContainsKey($key)) { 'add' }
+            elseif (-not $afterValues.ContainsKey($key)) { 'remove' }
+            elseif ($beforeValues[$key] -cne $afterValues[$key]) { 'change' }
+            else { 'keep' }
+        Write-Output ("  {0,-6} {1}" -f $action, $key)
+    }
+    return
+}
 
 # A real API key is involved if the NEW env block carries one, or if the file
 # already on disk does — Save-Settings copies that file to settings.local.json.bak

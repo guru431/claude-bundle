@@ -8,6 +8,7 @@ python cron/knowledge-search.py --inventory --json
 from __future__ import annotations
 
 import argparse
+import time
 import importlib.util
 import json
 import re
@@ -22,8 +23,8 @@ sys.path.insert(0, str(ROOT / 'cron' / 'hooks'))
 sys.path.insert(0, str(ROOT / 'cron' / 'lib'))
 from utils import (PROJECTS_BASE, WIKI_ROOT, directory_skipped, codex_sessions, codex_session_allowed,  # noqa: E402
                    dir_to_project, is_subagent_jsonl, masked, normalize_project_name,
-                   project_allowed, session_projects)
-from session_sources import iter_messages, attribution_for_cwd  # noqa: E402
+                   project_allowed, session_projects, load_state)
+from session_sources import iter_messages, attribution_for_cwd, resume_offset  # noqa: E402
 
 PROJECTS_DIR = PROJECTS_BASE
 GLOBAL_MEMORY = PROJECTS_DIR.parent / 'memory'
@@ -168,20 +169,60 @@ def inventory() -> list[dict]:
     return result
 
 
+def backlog(project: str | None = None, *, now: float | None = None) -> list[dict]:
+    """Compare snapshot sizes with both persisted Codex cursors."""
+    state = load_state(persist=False)
+    flush, memory = state.get("flush", {}), state.get("memory", {})
+    flush_keys, seen = set(flush.get("processed_jsonls", [])), set(flush.get("seen_unprocessed", []))
+    memory_keys, pending = set(memory.get("codex_cursors", [])), set(memory.get("codex_pending", []))
+    deferred = memory.get("deferred") or {}
+    now = time.time() if now is None else now
+    result = {}
+    for session in codex_sessions(PROJECTS_DIR):
+        if not codex_session_allowed(session) or (project and project_key(session.project) != project_key(project)):
+            continue
+        slug = normalize_project_name(session.project)
+        name = session.session_id + ".jsonl"
+        offsets = (resume_offset(flush_keys, slug, name, session.size),
+                   resume_offset(memory_keys, "", session.session_id, session.size))
+        retries = (f"{slug}/{name}" in seen, session.session_id in pending)
+        row = result.setdefault(session.project, {"project": session.project})
+        row["snapshots"] = row.get("snapshots", 0) + 1
+        row["memory_project_deferred"] = session.project in deferred
+        for phase, offset, retry in zip(("flush", "memory"), offsets, retries):
+            stats = row.setdefault(phase, {"pending_sessions": 0, "pending_bytes": 0,
+                                          "retry_sessions": 0, "oldest_hours": None})
+            stats["retry_sessions"] += retry
+            if offset is None or offset == session.size:
+                continue
+            stats["pending_sessions"] += 1
+            stats["pending_bytes"] += session.size - offset
+            try:
+                age = round(max(0, now - session.path.stat().st_mtime) / 3600, 1)
+                stats["oldest_hours"] = max(stats["oldest_hours"] or 0, age)
+            except OSError:
+                pass
+    return [result[name] for name in sorted(result)]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('query', nargs='*')
     ap.add_argument('--project')
     ap.add_argument('--history', action='store_true', help='also search raw Claude/Codex conversations')
     ap.add_argument('--sources', action='store_true', help='list relevant reference files without reading text')
-    ap.add_argument('--inventory', action='store_true', help='dry-run Codex ingestion without LLM or writes')
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument('--inventory', action='store_true', help='dry-run Codex ingestion without LLM or writes')
+    modes.add_argument('--backlog', action='store_true', help='summarize the two Codex cursors by project')
     ap.add_argument('--limit', type=int, default=10)
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
     if args.limit <= 0:
         ap.error('--limit must be positive')
     try:
-        if args.inventory:
+        if args.backlog:
+            output = backlog(resolve_project(args.project) if args.project else None)
+        elif args.inventory:
             output = inventory()
         else:
             name = args.project
@@ -201,6 +242,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.json:
         print(json.dumps(output, ensure_ascii=False, indent=2))
+    elif args.backlog:
+        for row in output:
+            print(f"{row['project']}: {row['snapshots']} snapshots, "
+                  f"memory project deferred={row['memory_project_deferred']}")
+            for phase in ("flush", "memory"):
+                stats = row[phase]
+                print(f"  {phase}: {stats['pending_sessions']} pending, {stats['pending_bytes']} bytes, "
+                      f"{stats['retry_sessions']} retries, oldest (hours)={stats['oldest_hours']}")
     else:
         for item in output:
             print(f"{item['path']}" + (f":{item['line']}" if 'line' in item else '') + f" [{item.get('source', 'codex-inventory')}]")

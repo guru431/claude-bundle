@@ -30,12 +30,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
+CLI_CONFIG_DIR = os.environ.get("CLAUDE_CONFIG_DIR")
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 from utils import (  # noqa: E402
     config_report, config_errors, config_deprecations,
@@ -43,12 +46,16 @@ from utils import (  # noqa: E402
     BUNDLE_ROOT, WIKI_ROOT, PENDING_DIR, STATE_PATH, LLM_PROVIDER,
     DEFAULT_CHAIN, PROVIDERS, _env_first, ALLOW_OFFBOX,
     PROJECTS_ROOT, PROJECTS_ROOT_SOURCE, count_wiki_pages,
-    CLAUDE_HOME, find_bash, CHAIN_DEAD_PATH, _DEPLETED_PATH, _AUDIT_DIR,
+    CLAUDE_HOME, PROJECTS_BASE, find_bash, CHAIN_DEAD_PATH, _DEPLETED_PATH, _AUDIT_DIR,
+    _env_source,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runs import (read_latest_runs, latest_by_task,  # noqa: E402
                   freshness_windows, age_days, never_recorded, runs_logs)
+from matrix_delivery import pending_summary  # noqa: E402
+from retention import retention_days  # noqa: E402
+from session_sources import codex_home  # noqa: E402
 
 
 def ok(msg):   print(f"  [ok] {msg}")
@@ -64,6 +71,140 @@ def bad(msg):  print(f"  [!!] {msg}")
 _count_md = count_wiki_pages
 
 
+
+
+def profile_paths() -> None:
+    config = CLI_CONFIG_DIR
+    config_root = Path(config).expanduser() if config else Path.home() / ".claude"
+    print("\n[profile paths]")
+    print(f"  CLI config: {config_root.resolve()} ({'CLAUDE_CONFIG_DIR' if config else 'profile default'})")
+    session_source = _env_source("CLAUDE_HOME") if os.environ.get("CLAUDE_HOME") else "profile default"
+    print(f"  Cron session root: {PROJECTS_BASE.resolve()} ({session_source})")
+    print(f"  Codex profile: {codex_home(PROJECTS_BASE).resolve()} (sibling of the cron Claude profile)")
+    print(f"  Cron pipeline: {BUNDLE_ROOT} (resolved script location)")
+    for rel in ("cron/hooks/utils.py", "cron/lib/session_sources.py"):
+        (ok if (BUNDLE_ROOT / rel).is_file() else bad)(rel)
+    try:
+        data = json.loads((config_root / "settings.json").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        bad("hook paths: settings.json unreadable")
+        return
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        return
+    for event, groups in hooks.items():
+        for group in groups if isinstance(groups, list) else ():
+            entries = group.get("hooks") if isinstance(group, dict) else None
+            for entry in entries if isinstance(entries, list) else ():
+                if not isinstance(entry, dict) or entry.get("type") != "command":
+                    continue
+                argv, _ = _hook_argv(entry)
+                script = next((arg for arg in (argv or [])[1:]
+                               if arg.lower().endswith(SCRIPT_SUFFIXES)), None)
+                if script is None:
+                    continue
+                path = Path(os.path.expanduser(os.path.expandvars(script)))
+                if path.is_absolute():
+                    (ok if path.is_file() else bad)(f"{event} hook: {path} (settings.json)")
+                    if path.parent.name == "hooks" and path.parent.parent.name == "cron":
+                        module = path.with_name("utils.py")
+                        (ok if module.is_file() else bad)(f"  hook module: {module}")
+                else:
+                    na(f"{event} hook: relative script (resolved from the hook's working directory)")
+
+
+def quarantine_calendar(directory: Path, *, now: float | None = None) -> None:
+    try:
+        days = retention_days("WIKI_REJECTED_RETENTION_DAYS", 7)
+    except ValueError as exc:
+        bad(f"quarantine retention: {exc}")
+        return
+    now = time.time() if now is None else now
+    groups = {}
+    for path in sorted(directory.glob("*.txt")):
+        if path.is_symlink():
+            continue
+        try:
+            stat = path.stat()
+            if not path.is_file() or stat.st_size > 2 * 1024 * 1024:
+                continue
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("schema") != "wiki-change-v1":
+            continue
+        kind, source = record.get("kind"), record.get("source")
+        if kind not in ("sessions", "kb") or not isinstance(source, str):
+            continue
+        receipt = path.with_suffix(".review.json")
+        stage = "unreviewed"
+        if receipt.is_file() and not receipt.is_symlink():
+            try:
+                review = json.loads(receipt.read_text(encoding="utf-8"))
+                if isinstance(review, dict):
+                    stage = "apply recorded" if review.get("applying") else "previewed"
+            except (OSError, ValueError):
+                stage = "unreadable receipt"
+        expiry = stat.st_mtime + days * 86400 if days else None
+        if expiry is None:
+            due = "rotation disabled"
+        elif expiry < now:
+            due = "eligible for deletion on the next sweep"
+        else:
+            due = f"eligible after {datetime.fromtimestamp(expiry).isoformat(timespec='minutes')}"
+        groups.setdefault((kind, source), []).append((
+            path, stage, due, bool(record.get("source_sha256")), record.get("target_verified") is True))
+    for (kind, source), records in sorted(groups.items()):
+        print(f"  {kind} {source!r}")
+        for path, stage, due, has_source, target_verified in records:
+            print(f"    {path.name}: {stage}, {due}")
+            if not has_source or stage == "unreadable receipt":
+                print("      inspect manually before recovery")
+                continue
+            target = "" if target_verified else " --target <canonical wiki path>"
+            print(f'      python cron/wiki/wiki-recover-change.py "{path}"{target}')
+
+
+def llm_attempts(since: date | None, until: date | None) -> None:
+    groups = {}
+    unreadable = 0
+    for path in sorted(_AUDIT_DIR.glob("provider_attempts_????-??-??.jsonl")):
+        try:
+            day = date.fromisoformat(path.stem.removeprefix("provider_attempts_"))
+            if (since and day < since) or (until and day > until):
+                continue
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        row = json.loads(line)
+                        key = tuple(row[field] for field in ("caller", "provider", "model"))
+                        if not all(isinstance(part, str) for part in key):
+                            raise ValueError("invalid attempt identifiers")
+                    except (KeyError, TypeError, ValueError):
+                        unreadable += 1
+                        continue
+                    stats = groups.setdefault(key, Counter())
+                    stats["attempts"] += 1
+                    stats["fallbacks"] += bool(row.get("fallback_from"))
+                    stats["status", str(row.get("status", "?"))] += 1
+                    elapsed = row.get("elapsed_ms")
+                    if type(elapsed) is int and elapsed >= 0:
+                        stats["timed"] += 1
+                        stats["total_ms"] += elapsed
+        except (OSError, ValueError):
+            unreadable += 1
+    for (caller, provider, model), stats in sorted(groups.items()):
+        statuses = ", ".join(f"{key[1]}={count}" for key, count in stats.items()
+                             if isinstance(key, tuple))
+        mean = f"{stats['total_ms'] / stats['timed']:.0f} ms" if stats["timed"] else "n/a"
+        print(f"{caller!r} / {provider!r} / {model!r}: {stats['attempts']} attempts, "
+              f"fallback {stats['fallbacks'] / stats['attempts']:.1%}, mean {mean}, {statuses}")
+    if not groups:
+        na("no provider attempts in this date range")
+    if unreadable:
+        bad(f"{unreadable} unreadable audit row(s) or file(s)")
 
 
 def main() -> int:
@@ -153,6 +294,8 @@ def main() -> int:
     else:
         ok(f"projects_root: {PROJECTS_ROOT} (source: {PROJECTS_ROOT_SOURCE})")
 
+    profile_paths()
+
     # ── launcher (Windows Task Scheduler) ────────────────────────────────────
     print("\n[launcher]")
     launcher = BUNDLE_ROOT / "bin" / "_run-hidden.vbs"
@@ -201,6 +344,8 @@ def main() -> int:
     rej_dir = BUNDLE_ROOT / "cron" / "logs" / "rejected"
     rej = len(list(rej_dir.glob("*"))) if rej_dir.is_dir() else 0
     (na if rej == 0 else bad)(f"rejected quarantine (cron/logs/rejected): {rej} file(s)")
+    if rej:
+        quarantine_calendar(rej_dir)
     # Sources the retry ceiling has given up on. A growing pending queue used to
     # be the only symptom of a source that fails identically every night, and it
     # never said WHICH source; this does.
@@ -229,6 +374,13 @@ def main() -> int:
     # produce anything of value, and was it delivered?). A task can be green on
     # the first and empty on the second — that false-green gap is the point.
     print("\n[artifact health]")
+    matrix = pending_summary(BUNDLE_ROOT / "cron/state/matrix-pending")
+    print(f"  Matrix queue: {matrix['pending']} pending, {matrix['expired']} expired, "
+          f"{matrix['unreadable']} unreadable")
+    if matrix["oldest_seconds"] is not None:
+        print(f"    oldest pending: {matrix['oldest_seconds'] / 3600:.1f} h")
+    if any(matrix[k] for k in ("pending", "expired", "unreadable")):
+        print("    inspect: python cron/lib/matrix_delivery.py --replay")
     # The two newest yearly slices, not the whole history: this block asks
     # "what did each task do last?", which never needed a decade of records.
     runs = read_latest_runs()
@@ -553,7 +705,18 @@ if __name__ == "__main__":
     parser.add_argument("--smoke", action="store_true",
                         help="also run each bundle hook once, with a payload it "
                              "ignores; implies --hooks")
+    parser.add_argument("--llm-attempts", action="store_true", help="summarize the local provider audit")
+    parser.add_argument("--since", type=date.fromisoformat, help="first audit date (YYYY-MM-DD)")
+    parser.add_argument("--until", type=date.fromisoformat, help="last audit date (YYYY-MM-DD)")
     opts = parser.parse_args()
+    if opts.llm_attempts:
+        if opts.hooks or opts.smoke or opts.settings or (
+                opts.since and opts.until and opts.since > opts.until):
+            parser.error("select either the audit or hooks, and supply dates in increasing order")
+        llm_attempts(opts.since, opts.until)
+        sys.exit(0)
+    if opts.since or opts.until:
+        parser.error("--since and --until require --llm-attempts")
     # Both options mean something only to the doctor, so either one asks for it.
     # --smoke alone always ran it while the help said "with --hooks"; --settings
     # alone printed the status view and ignored the file it was handed.

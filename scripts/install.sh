@@ -29,6 +29,8 @@
 #                         while you are logged out (the POSIX Password-mode)
 #   --diff                new / modified / unchanged / removed-from-bundle, per file
 #   --dry-run             narrate the stages; write nothing
+#   --diff --json         report file actions and backup policy as JSON
+#   --restore-preview STAMP  inspect one YYYYMMDD-HHMMSS backup
 #
 # settings.json is MERGED (your keys win) and the manifest is written only when a
 # Python 3.9+ is available. A lite install without one still works: settings.json
@@ -56,10 +58,12 @@ scheduler=""
 install_units=0
 enable_linger=0
 diff_only=0
+diff_json=0
+restore_stamp=""
 dry_run=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --profile|--claude-home|--pipeline-root|--scheduler)
+        --profile|--claude-home|--pipeline-root|--scheduler|--restore-preview)
             [ $# -ge 2 ] || die 2 "$1 needs a value (see --help)"
             case "$1" in
                 --profile)
@@ -69,11 +73,13 @@ while [ $# -gt 0 ]; do
                 --claude-home) claude_home="$2" ;;
                 --pipeline-root) pipeline_root="$2" ;;
                 --scheduler) scheduler="$2" ;;
+                --restore-preview) restore_stamp="$2" ;;
             esac
             shift 2 ;;
         --install-units) install_units=1; shift ;;
         --enable-linger) enable_linger=1; shift ;;
         --diff) diff_only=1; shift ;;
+        --json) diff_json=1; diff_only=1; shift ;;
         --dry-run) dry_run=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die 2 "unknown option: $1 (see --help)" ;;
@@ -127,6 +133,17 @@ pinned_python() {
 }
 
 PY="$(find_python 9)"
+if [ -n "$restore_stamp" ]; then
+    [ -n "$PY" ] || die 1 "--restore-preview needs Python 3.9+"
+    "$PY" "$helper" restore-preview --claude-home "$claude_home" --stamp "$restore_stamp" --pipeline-root "$pipeline_root_given"
+    exit $?
+fi
+
+detect_scheduler() {
+    if [ "$(uname -s)" = Darwin ]; then printf '%s\n' launchd
+    elif command -v systemctl >/dev/null 2>&1; then printf '%s\n' systemd
+    else printf '%s\n' none; fi
+}
 
 # --diff describes the deployment you HAVE, so its tier comes from the manifest.
 if [ "$diff_only" = 1 ] && [ -z "$profile" ]; then
@@ -137,11 +154,11 @@ profile="${profile:-lite}"
 
 if [ "$profile" = lite ]; then
     if [ "$pipeline_root" != "$claude_home" ]; then
-        warn "--pipeline-root is ignored for a lite install (there is no pipeline to place)"
+        warn "--pipeline-root is ignored for a lite install (there is no pipeline to place)" >&2
         pipeline_root="$claude_home"
     fi
     if [ "$install_units" = 1 ] || [ "$enable_linger" = 1 ] || [ -n "$scheduler" ]; then
-        warn "--install-units / --enable-linger / --scheduler are ignored for a lite install"
+        warn "--install-units / --enable-linger / --scheduler are ignored for a lite install" >&2
     fi
 fi
 
@@ -194,9 +211,15 @@ if [ "$diff_only" = 1 ]; then
     # No --pipeline-root: an empty one, and the helper takes the manifest's.
     diff_root=""
     [ -z "$pipeline_root_given" ] || diff_root="$pipeline_root"
-    "$PY" "$helper" diff --claude-home "$claude_home" --pipeline-root "$diff_root" \
+    set -- diff --claude-home "$claude_home" --pipeline-root "$diff_root" \
         --source "$here" --plan "$plan" --profile "$profile"
-    exit 0
+    if [ "$diff_json" = 1 ]; then
+        set -- "$@" --json --scheduler "${scheduler:-$(detect_scheduler)}"
+        [ "$install_units" = 0 ] || set -- "$@" --install-units
+        [ "$enable_linger" = 0 ] || set -- "$@" --enable-linger
+    fi
+    "$PY" "$helper" "$@"
+    exit $?
 fi
 
 say ""
@@ -235,9 +258,7 @@ if [ "$profile" = full ]; then
     ok "python: $PY"
     command -v git >/dev/null 2>&1 || warn "git not found - ClaudeGitPushAll and the vault commits need it"
     if [ -z "$scheduler" ]; then
-        if [ "$(uname -s)" = Darwin ]; then scheduler=launchd
-        elif command -v systemctl >/dev/null 2>&1; then scheduler=systemd
-        else scheduler=none; fi
+        scheduler="$(detect_scheduler)"
     fi
     if [ "$enable_linger" = 1 ] && [ "$scheduler" != systemd ]; then
         warn "--enable-linger is systemd-only - ignored for scheduler=$scheduler"
@@ -272,10 +293,26 @@ preserved="$work/preserved.txt"
 : > "$written"
 : > "$preserved"
 backup_dir="$claude_home/.bundle-backup-$stamp"
+backup_paths="$work/backups.tsv"
+: > "$backup_paths"
 backed_up=0
 settings_note=""
 
 base_of() { if [ "$1" = claude_home ]; then printf '%s' "$claude_home"; else printf '%s' "$pipeline_root"; fi; }
+
+record_backup() {
+    if command -v cygpath >/dev/null 2>&1; then
+        printf '%s\t%s\n' "$(cygpath -am "$1")" "$(cygpath -am "$2")" >> "$backup_paths"
+    else
+        printf '%s\t%s\n' "$1" "$2" >> "$backup_paths"
+    fi
+}
+
+copy_backup() {
+    mkdir -p "$(dirname "$2")"
+    cp "$1" "$2"
+    record_backup "$1" "$2"
+}
 
 # True when the previous install wrote ROOT/REL and nobody has changed it since —
 # replacing it then loses nothing of yours. Asked BEFORE anything is copied: the
@@ -289,7 +326,7 @@ install_settings() {  # $1 = template, $2 = destination
         return 0
     fi
     if [ -z "$PY" ]; then
-        cp "$2" "$2.bak-$stamp"
+        copy_backup "$2" "$2.bak-$stamp"
         cp "$1" "$2"
         printf 'claude_home\tsettings.json\n' >> "$written"
         settings_note="settings.json was REPLACED, not merged (no Python 3.9+ to merge JSON) - yours is $2.bak-$stamp"
@@ -301,7 +338,9 @@ install_settings() {  # $1 = template, $2 = destination
     # MERGED, not replaced: INSTALL.md says to wire hooks into this file by hand
     # and then to re-run the installer to update — replacing it would undo the first.
     if added="$("$PY" "$helper" merge-settings "$1" "$2" "$2.bak-$stamp")"; then
-        if [ -n "$added" ]; then ok "settings.json merged - added: $added (yours backed up to settings.json.bak-$stamp)"
+        if [ -n "$added" ]; then
+            record_backup "$2" "$2.bak-$stamp"
+            ok "settings.json merged - added: $added (yours backed up to settings.json.bak-$stamp)"
         else ok "settings.json already carries every template key - yours kept as is"; fi
     else
         warn "left settings.json untouched: $added"
@@ -332,11 +371,10 @@ while IFS="$TAB" read -r root rel from; do
     esac
     if [ -f "$dst" ] && ! cmp -s "$from" "$dst"; then
         if [ "$rel" = CLAUDE.md ]; then
-            cp "$dst" "$dst.bak-$stamp"
+            copy_backup "$dst" "$dst.bak-$stamp"
             ok "backed up CLAUDE.md -> CLAUDE.md.bak-$stamp"
         else
-            mkdir -p "$(dirname "$backup_dir/$rel")"
-            cp "$dst" "$backup_dir/$rel"
+            copy_backup "$dst" "$backup_dir/$rel"
             backed_up=$((backed_up + 1))
         fi
     fi
@@ -446,8 +484,7 @@ if [ "$profile" = full ]; then
                 [ -f "$f" ] || continue
                 name="$(basename "$f")"
                 if [ -f "$units_dir/$name" ] && ! cmp -s "$f" "$units_dir/$name"; then
-                    mkdir -p "$backup_dir/scheduler-units"
-                    cp "$units_dir/$name" "$backup_dir/scheduler-units/$name"
+                    copy_backup "$units_dir/$name" "$backup_dir/scheduler-units/$name"
                     backed_up=$((backed_up + 1))
                 fi
                 cp "$f" "$units_dir/$name"
@@ -459,8 +496,7 @@ if [ "$profile" = full ]; then
             "$PY" "$helper" units "$claude_home" > "$work/previous-units.tsv"
             while IFS="$TAB" read -r _ old_dir name; do
                 if grep -qxF "$name" "$units_list"; then continue; fi
-                mkdir -p "$backup_dir/scheduler-units"
-                cp "$old_dir/$name" "$backup_dir/scheduler-units/$name"
+                copy_backup "$old_dir/$name" "$backup_dir/scheduler-units/$name"
                 backed_up=$((backed_up + 1))
                 case "$name" in
                     *.timer) systemctl --user disable --now "$name" || warn "could not disable $name" ;;
@@ -529,6 +565,7 @@ fi
 
 # ── manifest: LAST, so it records everything this run wrote ──────────────────
 if [ -n "$PY" ]; then
+    "$PY" "$helper" backup-index --claude-home "$claude_home" --stamp "$stamp" --paths "$backup_paths"
     set -- --claude-home "$claude_home" --pipeline-root "$pipeline_root" --tier "$profile" \
            --version "$bundle_version" --written "$written" --preserved "$preserved" --source "$here"
     if [ "$install_units" = 1 ] && [ -n "$units_dir" ]; then

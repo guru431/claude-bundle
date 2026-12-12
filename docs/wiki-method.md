@@ -36,6 +36,22 @@ cannot declare rejected siblings or a partially compiled batch complete. After
 reviewing the whole batch, the existing `wiki-compile-sessions.py --replay
 DATE#project` command can rerun compilation under the configured provider.
 
+## Reimporting a corrected KB article
+
+Use the relative path under the configured KB source directory:
+
+```text
+python cron/wiki/wiki-compile-kb.py --article articles/example.md --dry-run
+python cron/wiki/wiki-compile-kb.py --article articles/example.md --preview review.json
+python cron/wiki/wiki-compile-kb.py --apply-preview review.json
+```
+
+The first command validates the selection offline. The preview command calls
+the configured provider for that article and saves the proposed pages in the
+specified local file. Review the file before applying it. A changed article
+or target page requires a new preview. The apply command works offline and
+updates only the selected article's processing marker.
+
 ## The shape
 
 ```

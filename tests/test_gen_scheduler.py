@@ -9,6 +9,7 @@ directories under tmp_path — no real unit directory is read or written.
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 from pathlib import Path
 
@@ -35,6 +36,16 @@ tasks:
     timeout_hours: 1
     enabled: false
 """
+
+
+def test_compare_reads_powershell_and_posix_report_encodings(gs, tmp_path, capsys):
+    task = {"name": "ClaudeNightly", "action": "update", "fields": ["trigger"], "reason": None}
+    windows = tmp_path / "windows.json"
+    posix = tmp_path / "posix.json"
+    windows.write_text(json.dumps({"tasks": [{**task, "target": "windows"}]}), encoding="utf-16")
+    posix.write_text(json.dumps({"tasks": [{**task, "target": "systemd"}]}), encoding="utf-8")
+    assert gs.main(["--compare-plans", str(windows), str(posix)]) == 0
+    assert json.loads(capsys.readouterr().out) == []
 
 
 @pytest.fixture()

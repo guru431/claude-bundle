@@ -322,6 +322,18 @@ Do the arithmetic before switching the model the cron uses:
 3. Divide. If the pipeline needs more than a fraction of the budget, the model
    is unaffordable regardless of how fast it is.
 
+Run `python cron/bundle-status.py --llm-attempts --since YYYY-MM-DD --until YYYY-MM-DD`
+to group local attempts by task, provider and model. Dates are inclusive.
+The report includes status counts, the proportion of fallback attempts and
+mean duration for records with timing data. Provider pricing is independent
+of these counts.
+
+For a project switch, pass `-Preview` with the target mode to
+`claude-switch.ps1`. For example, `claude-switch.ps1 deepseek flash -Preview`
+shows the resolved model and names of settings that would be added, changed,
+removed or kept. Preview uses the current project settings in memory and
+skips backend probes, proxy launch and writes.
+
 The pattern that works: cheap high-quota model for the bulk nightly work,
 expensive model reserved for the few places where its quality actually changes
 the output (a weekly code review, an analysis whose result somebody reads). A

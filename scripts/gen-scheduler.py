@@ -35,6 +35,8 @@ Pass the same --install-path / --registry / --all you installed with.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
 import plistlib
 import re
@@ -335,16 +337,22 @@ def emit_launchd(task: dict, install_path: str, out: Path,
 
 def generate(tasks: list[dict], targets: list[str], install_path: str, out: Path,
              include_disabled: bool, verbose: bool = True, python: str | None = None,
-             bash: str | None = None) -> int:
+             bash: str | None = None, on_skip=None) -> int:
     """Emit the units of every task that applies; return how many were written."""
     written = 0
     for task in tasks:
         if task.get("enabled") is False and not include_disabled:
+            if on_skip:
+                for target in targets:
+                    on_skip(target, task["name"], "disabled")
             if verbose:
                 print(f"  - {task['name']}: disabled in registry (use --all to include)")
             continue
         plat = str(task.get('platform', 'all')).lower()
         if plat not in ('all', 'posix'):
+            if on_skip:
+                for target in targets:
+                    on_skip(target, task["name"], "platform")
             if verbose:
                 print(f"  - {task['name']}: platform={plat}, skipped (not POSIX)")
             continue
@@ -352,6 +360,8 @@ def generate(tasks: list[dict], targets: list[str], install_path: str, out: Path
             note = (emit_systemd if tgt == "systemd" else emit_launchd)(task, install_path, out,
                                                                         python, bash)
             if note:
+                if on_skip:
+                    on_skip(tgt, task["name"], "unsupported schedule or task kind")
                 print(f"  ! {note}")
             else:
                 written += 1
@@ -401,6 +411,88 @@ def check_units(generated: Path, installed: Path, target: str,
     return status
 
 
+def changed_fields(want: Path, have: Path, target: str) -> set[str]:
+    def fields(path):
+        if target == "launchd":
+            with path.open("rb") as stream:
+                data = plistlib.load(stream)
+            if not isinstance(data, dict):
+                raise ValueError("expected a property list dictionary")
+            return data
+        data = {}
+        section = ""
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1]
+            key, sep, value = line.partition("=")
+            if sep and key.strip() and not key.lstrip().startswith(("#", ";")):
+                data.setdefault(f"{section}.{key.strip()}", []).append(value)
+        return data
+
+    try:
+        expected, actual = fields(want), fields(have)
+    except (OSError, ValueError, TypeError):
+        return {"unit"}
+    aliases = {"Service.ExecStart": "action", "ProgramArguments": "action",
+               "Unit.Description": "description", "Service.RuntimeMaxSec": "timeout",
+               "Timer.OnCalendar": "trigger", "Timer.OnBootSec": "trigger", "RunAtLoad": "trigger",
+               "StartCalendarInterval": "trigger", "StartInterval": "repetition",
+               "Timer.OnUnitActiveSec": "repetition"}
+    changed = {aliases.get(key, "unit") for key in expected.keys() | actual.keys()
+               if expected.get(key) != actual.get(key)}
+    return changed or {"unit"}
+
+
+def plan_rows(generated: Path, installed: Path, target: str, status: dict, skipped: dict) -> list:
+    rows = {name: {"name": name, "target": target, "action": "skip", "fields": [], "reason": reason}
+            for name, reason in skipped.items()}
+    # The timer and service are one task. When one member is absent and the
+    # other is present, reconciling them updates the task.
+    by_name = {}
+    for action, files in status.items():
+        for file in files:
+            name = Path(file).stem.removeprefix(LAUNCHD_PREFIX) if target == "launchd" else Path(file).stem
+            by_name.setdefault(name, []).append((action, file))
+    for name, files in by_name.items():
+        actions = {action for action, _ in files}
+        fields = set()
+        for action, file in files:
+            if action == "changed":
+                fields |= changed_fields(generated / file, installed / file, target)
+            elif action in {"new", "stale"}:
+                fields.add(Path(file).suffix.removeprefix("."))
+        verb = {frozenset({"new"}): "create", frozenset({"stale"}): "remove",
+                frozenset({"unchanged"}): "keep"}.get(frozenset(actions), "update")
+        if verb in {"create", "remove"}:
+            fields.clear()
+        reason = rows.get(name, {}).get("reason") or ("no longer generated" if verb == "remove" else None)
+        rows[name] = {"name": name, "target": target, "action": verb, "fields": sorted(fields),
+                      "reason": reason}
+    return list(rows.values())
+
+
+def compare_plans(paths: list[str]) -> int:
+    reports = []
+    try:
+        for path in paths:
+            raw = Path(path).read_bytes()
+            encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+            data = json.loads(raw.decode(encoding))
+            grouped = {}
+            for row in data["tasks"]:
+                grouped.setdefault(row["name"], []).append({
+                    "action": row["action"], "fields": sorted(row["fields"]), "reason": row["reason"]})
+            reports.append(grouped)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"ERROR: invalid scheduler plan ({exc})", file=sys.stderr)
+        return 2
+    left, right = reports
+    differences = [{"name": name, "left": left.get(name, []), "right": right.get(name, [])}
+                   for name in sorted(left.keys() | right.keys()) if left.get(name) != right.get(name)]
+    print(json.dumps(differences, indent=2))
+    return 3 if differences else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -421,6 +513,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true",
                     help="write nothing; compare the units this registry generates "
                          "with the installed ones and exit 3 on any drift")
+    ap.add_argument("--json", action="store_true", help="with --check, output a scheduler plan as JSON")
+    ap.add_argument("--compare-plans", nargs=2, metavar=("LEFT", "RIGHT"),
+                    help="compare two saved JSON plans without inspecting the scheduler")
     ap.add_argument("--units-dir", default=None,
                     help="with --check: where the installed units are (default: "
                          "the per-user directory of the target)")
@@ -431,6 +526,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="absolute bash for bash tasks — install.sh passes the one it "
                          "pins as BASH_EXE in .env (default: /bin/bash)")
     args = ap.parse_args(argv)
+    if args.compare_plans:
+        return compare_plans(args.compare_plans)
+    if args.json and not args.check:
+        ap.error("--json requires --check")
     if args.target is None:
         # A Linux box has no LaunchAgents: checking both there would report every
         # plist as missing, which is noise, not drift.
@@ -447,7 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     if not registry.is_file():
         print(f"ERROR: registry not found: {registry}", file=sys.stderr)
         return 1
-    print(f"registry: {registry}")
+    if not args.json:
+        print(f"registry: {registry}")
     try:
         tasks = load_tasks(registry)
     except ValueError as e:
@@ -461,13 +561,23 @@ def main(argv: list[str] | None = None) -> int:
         # kept its old schedule and the timer of a removed task fired forever.
         names = {str(t.get("name")) for t in tasks if isinstance(t, dict)}
         drift = 0
+        report, skipped = [], {}
+
+        def skipped_task(target, name, reason):
+            skipped.setdefault(target, {})[name] = reason
+
         with tempfile.TemporaryDirectory() as tmp:
-            generate(tasks, targets, install_path, Path(tmp), args.all, verbose=False,
-                     python=args.python, bash=args.bash)
+            with contextlib.redirect_stdout(sys.stderr if args.json else sys.stdout):
+                generate(tasks, targets, install_path, Path(tmp), args.all, verbose=False,
+                         python=args.python, bash=args.bash, on_skip=skipped_task)
             for tgt in targets:
                 units = Path(args.units_dir).expanduser() if args.units_dir \
                     else installed_units_dir(tgt)
                 status = check_units(Path(tmp) / tgt, units, tgt, names)
+                drift += len(status["new"]) + len(status["changed"]) + len(status["stale"])
+                if args.json:
+                    report.extend(plan_rows(Path(tmp) / tgt, units, tgt, status, skipped.get(tgt, {})))
+                    continue
                 print(f"\n{tgt} units in {units}:")
                 for kind in ("new", "changed", "stale"):
                     for name in status[kind]:
@@ -475,7 +585,9 @@ def main(argv: list[str] | None = None) -> int:
                                 if kind == "stale" else "")
                         print(f"  {kind:<10} {name}{hint}")
                 print(f"  {'unchanged':<10} {len(status['unchanged'])} file(s)")
-                drift += len(status["new"]) + len(status["changed"]) + len(status["stale"])
+        if args.json:
+            print(json.dumps({"scheduler": "posix", "tasks": report}, indent=2))
+            return 3 if drift else 0
         if drift:
             print(f"\nDRIFT: {drift} unit file(s) differ from the registry - "
                   f"reinstall the units (INSTALL.md, Linux / macOS notes)")

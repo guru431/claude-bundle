@@ -14,6 +14,7 @@ Schedule: daily at 03:30 (after KB Update at 03:00).
 # enable this task.
 # bundle-io: offbox=your KB source text -> LLM provider money=tokens writes=wiki/kb/
 
+import argparse
 import hashlib
 import json
 import os
@@ -33,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
 from utils import (  # noqa: E402
     add_source_to_frontmatter,
     append_fragment,
+    atomic_write_text,
     config_report,
     give_up_after_repeated_failure,
     llm_call_ex,
@@ -54,7 +56,7 @@ from utils import (  # noqa: E402
     LOG_MD,
 )
 from untrusted import fence  # noqa: E402
-from wiki_recovery import checked_target, page_lock, quarantine_change  # noqa: E402
+from wiki_recovery import checked_target, fingerprint, page_lock, quarantine_change  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from runs import terminal_record  # noqa: E402
@@ -331,7 +333,107 @@ def update_log(article_rel: str, changes: list[str]):
         f.write(entry)
 
 
-def main() -> int:
+def replay_source(rel: str) -> Path:
+    if not re.fullmatch(r"(?:articles|plans|proposals)/[^/\\:]+\.md", rel):
+        raise ValueError("use a relative article path such as articles/example.md")
+    source = KBNEWS_DIR / rel
+    if source.resolve() != KBNEWS_DIR.resolve() / rel or not source.is_file():
+        raise ValueError("selected article is missing or redirected")
+    return source
+
+
+def preview_article(rel: str, plan: Path) -> int:
+    source = replay_source(rel)
+    if is_dry_run():
+        print(f"WOULD compile {rel}")
+        return 0
+    if plan.exists() or plan.is_symlink():
+        raise ValueError("select a new preview file")
+    if any(plan.resolve().is_relative_to(root.resolve()) for root in (WIKI_ROOT, KBNEWS_DIR)):
+        raise ValueError("choose a preview file outside the wiki and KB source directories")
+    snapshot = fingerprint(source)
+    existing = read_existing_pages()
+    changes, kind = compile_article(source, existing, PROMPT_PATH.read_text(encoding="utf-8"))
+    if changes is None:
+        raise ValueError(f"article could not be compiled ({kind})")
+    if fingerprint(source) != snapshot:
+        raise ValueError("article changed during compilation")
+    pages = {}
+
+    def preview(path, text):
+        if path in pages:
+            raise ValueError(f"compiler returned multiple changes for {path}")
+        pages[path] = {"before_sha256": fingerprint(checked_target(path, "", "kb")),
+                       "after": text}
+
+    with page_lock():
+        actions, rejected = apply_changes(changes, existing, f"{KBNEWS_DIR.name}/{rel}",
+                                          dry_run=True, on_preview=preview)
+        if rejected:
+            raise ValueError(f"article contains {len(rejected)} rejected change(s)")
+        if plan.exists() or plan.is_symlink():
+            raise ValueError("the preview file was created during compilation")
+        atomic_write_text(plan, json.dumps({"article": rel, "source_sha256": snapshot, "pages": pages},
+                                           ensure_ascii=False, indent=2))
+    for action in actions:
+        print(masked(action))
+    print(f"Preview: {len(pages)} page(s) in {plan}")
+    return 0
+
+
+def apply_article_preview(plan: Path) -> int:
+    if is_dry_run():
+        raise ValueError("dry-run policy is active")
+    record = json.loads(plan.read_text(encoding="utf-8"))
+    rel = record["article"]
+    source = replay_source(rel)
+    pending = []
+    with page_lock():
+        if fingerprint(source) != record["source_sha256"]:
+            raise ValueError("source changed since preview")
+        for path, change in record["pages"].items():
+            target = checked_target(path, "", "kb")
+            before = fingerprint(target)
+            after = change["after"]
+            if before == hashlib.sha256(after.encode("utf-8")).hexdigest():
+                continue  # Recover an interrupted apply.
+            if before != change["before_sha256"]:
+                raise ValueError(f"target changed since preview: {path}")
+            pending.append((target, after))
+        for target, after in pending:
+            atomic_write_text(target, after)
+        if not state_add("compile_kb", "processed", [rel]):
+            raise OSError("pages written but processing marker could not be recorded")
+    print(f"Applied reviewed article {rel}: {len(pending)} page(s) written")
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--article", help="select one KB article by its relative path")
+    mode.add_argument("--apply-preview", type=Path, help="apply one saved KB preview locally")
+    parser.add_argument("--preview", type=Path, help="save a proposed page update for --article")
+    parser.add_argument("--dry-run", "--no-llm", dest="dry_run", action="store_true")
+    args = parser.parse_args(argv)
+    if args.preview and not args.article:
+        parser.error("--preview requires --article")
+    if args.article and not args.preview and not args.dry_run:
+        parser.error("--article requires --preview or --dry-run")
+    if args.apply_preview and args.dry_run:
+        parser.error("--apply-preview cannot be used with --dry-run")
+    try:
+        if args.article:
+            if args.dry_run:
+                replay_source(args.article)
+                print(f"WOULD compile {args.article}")
+                return 0
+            return preview_article(args.article, args.preview)
+        if args.apply_preview:
+            return apply_article_preview(args.apply_preview)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     # ONE terminal ledger record per run (cron/runs.py), a crash included — a
     # record written at the end was never written by a run that raised first.
     with terminal_record("ClaudeWikiCompileKB", delivery="n/a") as rec, page_lock():

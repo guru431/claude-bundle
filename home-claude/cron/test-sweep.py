@@ -1077,11 +1077,10 @@ def finding_title(suite: str, full: bool = False) -> str:
     timeout → failed) cannot pile up a second entry about the same broken suite,
     and a recovery closes exactly the entry the sweep filed.
 
-    A contract suite's full level has a title of its own (`full=True`): the
+    The full level has a title of its own (`full=True`): the
     close matches the title exactly, and a shared one handed the weekly run's
     finding to the next daily run, which does not even run the integration
-    tests. A discovered suite keeps its one title for both modes, as it always
-    had.
+    tests.
     """
     return f"Tests are failing{' (full)' if full else ''}: {suite}"
 
@@ -1110,10 +1109,12 @@ def append_finding(project_dir: Path, project: str, suite: str, res: dict,
         detail = summary_line(res["tail"]) or res["status"]
         return file_finding(
             project_dir / "FINDINGS.md",
-            finding_title(suite),
-            f"{finding_marker(suite)} status `{res['status']}`, {res['seconds']}s",
+            finding_title(suite, full),
+            f"{finding_marker(suite)} level `{'full' if full else 'fast'}`, "
+            f"status `{res['status']}`, {res['seconds']}s",
             f"the run returned: {detail}",
-            "reproduce with `pytest -q` in that directory and fix it, or mark the "
+            ("reproduce with `pytest -q -m 'not manual'`" if full else
+             "reproduce with `pytest -q`") + " in that directory and fix it, or mark the "
             "test `integration`/`manual` if it needs an external environment",
             priority="P2", project=project)
     level = "full" if full else "fast"
@@ -1380,6 +1381,18 @@ def _sweep(args, rec: dict) -> int:
                 report(f"{key} [{suite['runner']}]: {suite[level] or f'no {level} level'}")
         return 1 if contract_errors else 0
 
+    # Both levels update one ledger. Keep an overlapping full run from
+    # overwriting a fast result saved while its tests were running.
+    stale = max(86400, RUN_BUDGET_SECONDS + max(TIMEOUT_FAST, TIMEOUT_FULL) + 60)
+    with bundle_utils._file_lock(STATE_PATH.with_suffix(".lock"), wait=0, stale=stale,
+                                 fail_open=False, label="test sweep", mode="os") as held:
+        if not held:
+            log("test sweep could not acquire its state lock")
+            return done(3, None, "test sweep lock unavailable")
+        return _run_suites(args, level, planned, contract_errors, done)
+
+
+def _run_suites(args, level, planned, contract_errors, done) -> int:
     auto_keys = {s["key"] for _, _, s in planned if s.get("auto")}
 
     for entry in reap_orphan_pytest():
@@ -1395,10 +1408,8 @@ def _sweep(args, rec: dict) -> int:
     def carry_fast(key: str, res: dict) -> dict:
         """`fast_seconds` for this suite's state entry.
 
-        The 60s budget is the FAST suite's, so only a fast run may measure it —
-        but the weekly full run is where the digest is sent, and rewriting the
-        entry would erase the measurement it is about to report. So a full run
-        carries the last fast reading forward instead of dropping it.
+        Keep the last successful fast measurement through failures and through
+        migration, so the weekly full run can report it from the fast entry.
         """
         if not args.full and res["status"] == "ok":
             return {"fast_seconds": res["seconds"]}
@@ -1423,16 +1434,12 @@ def _sweep(args, rec: dict) -> int:
                 and res["seconds"] > suite["budget_s"]):
             res["status"] = "over-budget"
         results[key] = res
-        # The full level of a contract suite keeps a state entry and a finding
-        # of its own: the daily fast run does not run the integration tests, so
-        # its green must not close what the weekly run found. A discovered
-        # suite keeps the one entry it always had.
-        full_level = args.full and not auto
+        full_level = args.full
         skey = f"{key}@full" if full_level else key
         notification_keys.append(skey)
         mark = {"ok": "OK ", "over-budget": "OK ", "no-tests": "N/A", "no-pytest": "N/A",
                 "env": "ENV"}.get(res["status"], "RED")
-        log(f"{mark} {key}: {res['status']} in {res['seconds']}s "
+        log(f"{mark} {skey}: {res['status']} in {res['seconds']}s "
             f"— {_summary(res)}")
         if res["status"] == "over-budget":
             log(f"     budget {suite['budget_s']}s; slowest: "
@@ -1447,6 +1454,16 @@ def _sweep(args, rec: dict) -> int:
             for line in res.get("failure_lines") or res["tail"].splitlines()[-1:]:
                 log(f"     {line}")
         prev_entry = state.get(skey) or {}
+        fast_entry = state.get(key) or {}
+        legacy = auto and fast_entry.get("legacy_finding", bool(fast_entry) and "level" not in fast_entry)
+        if auto and not fast_entry:
+            try:
+                legacy = has_open_finding(root, key)
+            except OSError:
+                # Retry migration on a later full run if the journal is locked.
+                legacy = True
+        if legacy and full_level and not prev_entry and "level" not in fast_entry:
+            prev_entry = fast_entry
         previous = prev_entry.get("status")
         pending = {field: prev_entry[field] for field in
                    ("alert_pending", "recovery_pending", "env_alert_pending")
@@ -1470,7 +1487,7 @@ def _sweep(args, rec: dict) -> int:
             if news:
                 pending["alert_pending"] = {
                     "date": DATE,
-                    "line": f"• {key}: {res['status']} — {res.get('hung') or _summary(res)}"}
+                    "line": f"• {skey}: {res['status']} — {res.get('hung') or _summary(res)}"}
             try:
                 if has_open_finding(root, key, full_level):
                     if news:
@@ -1496,14 +1513,15 @@ def _sweep(args, rec: dict) -> int:
                 recovered.append((key, res, previous))
                 pending["recovery_pending"] = {
                     "date": DATE,
-                    "line": f"• {key}: {previous} → {res['status']} in {res['seconds']}s"}
-            try:
-                if close_finding(root, key, full_level):
-                    log(f"     recovered — closed the finding in {name}/FINDINGS.md")
-                unclosed = False
-            except OSError as exc:
-                unclosed = True
-                log(f"     finding not closed in {name}/FINDINGS.md: {exc}")
+                    "line": f"• {skey}: {previous} → {res['status']} in {res['seconds']}s"}
+            if not legacy or full_level:
+                try:
+                    if close_finding(root, key, full_level):
+                        log(f"     recovered — closed the finding in {name}/FINDINGS.md")
+                    unclosed = False
+                except OSError as exc:
+                    unclosed = True
+                    log(f"     finding not closed in {name}/FINDINGS.md: {exc}")
         if (res["status"] == "env" and res.get("env_kind") == "other"
                 and "env" not in (previous, prev_entry.get("blocked_by"))):
             # A runner that is not there, a TESTS_ENV marker: said once, on
@@ -1511,7 +1529,29 @@ def _sweep(args, rec: dict) -> int:
             pending["env_alert_pending"] = {
                 "date": DATE, "line": f"• {key}: {res.get('note') or _summary(res)}"}
         if auto:
-            extra = carry_fast(key, res)
+            extra = {"level": level}
+            if not full_level:
+                extra.update(carry_fast(key, res))
+            if legacy and not full_level:
+                extra["legacy_finding"] = True
+                extra["legacy_fast_failure"] = res["status"] in ALERTING or (
+                    res["status"] in NEUTRAL and bool(prev_entry.get("legacy_fast_failure")))
+            elif legacy and (res["status"] in ALERTING or res["status"] in RECOVERED):
+                # The old title belongs to a verified fast failure if there is
+                # one. Otherwise retire it after full recovery or once the new
+                # full finding has been filed successfully.
+                try:
+                    if res["status"] in RECOVERED or has_open_finding(root, key, True):
+                        if not fast_entry.get("legacy_fast_failure"):
+                            close_finding(root, key)
+                        if fast_entry.get("level") == "fast":
+                            fast_entry.pop("legacy_finding", None)
+                            if not fast_entry.pop("legacy_fast_failure", None) and "blocked_by" in fast_entry:
+                                fast_entry["status"] = fast_entry.pop("blocked_by")
+                        else:
+                            state[key] = {"level": "fast", **carry_fast(key, res)}
+                except OSError as exc:
+                    log(f"     legacy finding not closed in {name}/FINDINGS.md: {exc}")
         elif args.full:
             extra = {}
         else:

@@ -69,6 +69,7 @@ from runs import last_known_good, terminal_record  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import notify  # noqa: E402
+from session_sources import resume_offset  # noqa: E402
 
 # From utils, not re-derived here: one definition of "where Claude Code lives"
 # (see utils.CLAUDE_HOME) instead of four copies that can drift apart.
@@ -409,13 +410,8 @@ def collect_today_user_messages(
     for session in codex_sessions(PROJECTS_DIR):
         if not codex_session_allowed(session):
             continue
-        prefix = session.session_id + "@"
-        previous = [int(key[len(prefix):]) for key in cursors
-                    if key.startswith(prefix) and key[len(prefix):].isdigit()]
-        start = max(previous, default=0)
-        if start > session.size:
-            start = 0
-        if start == session.size:
+        start = resume_offset(cursors, "", session.session_id, session.size)
+        if start is None or start == session.size:
             continue
         cutoff = min(since, owed.get(session.project, since))
         try:

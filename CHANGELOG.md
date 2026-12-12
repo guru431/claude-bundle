@@ -5,6 +5,14 @@ are date-headed and predate the `VERSION` file.
 
 ## [Unreleased]
 
+- Split discovered fast and full test-sweep results and preserve earlier
+  findings until a full rerun can reconcile them.
+- Added local Matrix queue, wiki retention, profile path, Codex backlog
+  and LLM attempt reports. The healthcheck can evaluate a saved disk snapshot.
+- Added exact wiki merge apply and targeted KB article preview and replay.
+- Added JSON installer and scheduler plans, offline scheduler plan comparison,
+  backup restore previews and a read-only provider switch preview.
+
 - Ported from the meta-repo: test sweeps retain named test failures when
   later output pushes them out of the log excerpt, and the healthcheck uses
   available memory and pressure to interpret Linux snapshots. The source's

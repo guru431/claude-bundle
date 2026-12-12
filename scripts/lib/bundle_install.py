@@ -177,15 +177,9 @@ def scheduler_units(manifest: dict) -> tuple[list[tuple[str, Path, str, str]], i
 
 # ── subcommands ──────────────────────────────────────────────────────────────
 
-def merge_settings(src: str, dst: str, backup: str) -> int:
-    template = json.loads(read_text(src))
-    try:
-        user = json.loads(read_text(dst))
-        if not isinstance(user, dict):
-            raise ValueError("not a JSON object")
-    except (OSError, ValueError) as exc:
-        print(f"{dst} could not be parsed ({exc})")
-        return 3
+def settings_delta(template: dict, user: dict) -> tuple[dict, dict]:
+    if not isinstance(user, dict):
+        raise ValueError("not a JSON object")
     added = {key: template[key] for key in template if key not in user}
     # `env` one level down as well. The template shipped `"env": {}` for long
     # enough that every install has the key, so variables added to it later
@@ -193,11 +187,22 @@ def merge_settings(src: str, dst: str, backup: str) -> int:
     tpl_env, user_env = template.get("env"), user.get("env")
     env_added = ({k: v for k, v in tpl_env.items() if k not in user_env}
                  if isinstance(tpl_env, dict) and isinstance(user_env, dict) else {})
+    return added, env_added
+
+
+def merge_settings(src: str, dst: str, backup: str) -> int:
+    template = json.loads(read_text(src))
+    try:
+        user = json.loads(read_text(dst))
+        added, env_added = settings_delta(template, user)
+    except (OSError, ValueError) as exc:
+        print(f"{dst} could not be parsed ({exc})")
+        return 3
     if added or env_added:
         shutil.copy2(dst, backup)
         user.update(added)
         if env_added:
-            user_env.update(env_added)
+            user["env"].update(env_added)
         # No BOM: Claude Code reads settings.json as plain UTF-8.
         write_text(dst, json.dumps(user, indent=2, ensure_ascii=False) + "\n")
     print(", ".join([*added, *(f"env.{k}" for k in env_added)]))
@@ -414,6 +419,8 @@ def diff(args) -> int:
     pipeline_root = args.pipeline_root or (recorded if isinstance(recorded, str) and recorded
                                            else str(claude_home))
     bases = {"claude_home": claude_home, "pipeline_root": Path(pipeline_root)}
+    if args.json:
+        return diff_json(args, bases, manifest, unreadable)
     print("\n=== claude-bundle install diff (nothing will be written) ===")
     print(f"Profile:      {args.profile}")
     print(f"ClaudeHome:   {claude_home}")
@@ -467,6 +474,118 @@ def diff(args) -> int:
     print("  An edited cron/registry.yaml or wiki/index.md is preserved, not replaced.")
     print("  Anything 'modified' is backed up to .bundle-backup-<stamp>/ by a real install.")
     print("Nothing was written. Drop --diff to install.")
+    return 0
+
+
+def diff_json(args, bases: dict, manifest: dict | None, unreadable) -> int:
+    entries = {}
+
+    def row(root, rel, action, backup=None, *, external=False):
+        entries[root, rel] = {"root": root, "path": rel, "action": action,
+                              "backup": backup, "outside_install_roots": external}
+
+    for line in lines_of(args.plan):
+        fields = line.split("\t")
+        if len(fields) != 3 or fields[0] not in bases or not all(fields):
+            print("ERROR: invalid install plan row", file=sys.stderr)
+            return 2
+        root, rel, src = fields
+        dst = bases[root] / rel
+        src = Path(args.source) / src
+        backup = None
+        if not dst.is_file():
+            action = "create"
+        elif sha256(dst) == sha256(src):
+            action = "unchanged"
+        elif rel == "settings.json":
+            try:
+                delta = settings_delta(json.loads(read_text(src)), json.loads(read_text(dst)))
+                action = "merge" if any(delta) else "preserve"
+            except (OSError, ValueError):
+                action = "preserve"
+            if action == "merge":
+                backup = "sibling"
+        elif rel in {"cron/registry.yaml", "wiki/index.md"} and was_ours(
+                str(bases["claude_home"]), str(bases[root]), root, rel) != 0:
+            action = "preserve"
+        else:
+            action = "replace"
+            backup = "sibling" if rel == "CLAUDE.md" else "backup-directory"
+        row(root, rel, action, backup)
+    for item in (manifest or {}).get("written") or []:
+        if not isinstance(item, dict):
+            continue
+        root, rel = item.get("root", "claude_home"), item.get("path")
+        if root in bases and isinstance(rel, str) and (root, rel) not in entries:
+            row(root, rel, "retired")
+    row("claude_home", MANIFEST, "regenerate")
+    if args.profile == "full":
+        pipeline = bases["pipeline_root"]
+        row("pipeline_root", ".env", "fill-empty-values" if (pipeline / ".env").is_file() else "create")
+        row("pipeline_root", "bundle.local.yaml",
+            "preserve" if (pipeline / "bundle.local.yaml").is_file() else "create")
+        if args.install_units and args.scheduler != "none":
+            row("scheduler", args.scheduler, "sync", "backup-directory", external=True)
+        if args.enable_linger and args.scheduler == "systemd":
+            row("scheduler", "systemd-linger", "enable", external=True)
+    print(json.dumps({"profile": args.profile, "roots": {name: str(path) for name, path in bases.items()},
+                      "manifest_unreadable": bool(unreadable), "files": list(entries.values())}, indent=2))
+    return 0
+
+
+def backup_index(args) -> int:
+    folder = Path(args.claude_home) / f".bundle-backup-{args.stamp}"
+    rows = []
+    for line in lines_of(args.paths):
+        original, backup = map(Path, line.split("\t", 1))
+        rows.append({"original": str(original), "backup": str(backup),
+                     "before_sha256": sha256(backup), "after_sha256": file_digest(original)})
+    if rows:
+        folder.mkdir(parents=True, exist_ok=True)
+        write_text(folder / "backup-index.json", json.dumps({"backups": rows}, indent=2) + "\n")
+    return 0
+
+
+def file_digest(path: Path) -> str | None:
+    return sha256(path) if path.is_file() else None
+
+
+def restore_preview(args) -> int:
+    root = Path(args.claude_home)
+    folder = root / f".bundle-backup-{args.stamp}"
+    try:
+        rows = json.loads(read_text(folder / "backup-index.json"))["backups"]
+    except FileNotFoundError:
+        try:
+            manifest = read_manifest(root) or {}
+        except ValueError:
+            manifest = {}
+        pipeline = Path(args.pipeline_root or manifest.get("pipeline_root") or root)
+        legacy = [(root / rel, root / f"{rel}.bak-{args.stamp}") for rel in ("settings.json", "CLAUDE.md")]
+        for path in folder.rglob("*"):
+            if path.is_file():
+                rel = path.relative_to(folder)
+                base = pipeline if rel.parts[0] in {"wiki", "cron", "bin", ".bundle-version"} else root
+                original = None if rel.parts[0] == "scheduler-units" else base / rel
+                legacy.append((original, path))
+        rows = [{"original": str(original) if original else None, "backup": str(backup)}
+                for original, backup in legacy if backup.is_file()]
+    for row in rows:
+        backup = file_digest(Path(row["backup"]))
+        original = row["original"]
+        current = file_digest(Path(original)) if original else None
+        if backup is None or ("before_sha256" in row and backup != row["before_sha256"]):
+            status = "backup-unavailable-or-changed"
+        elif current == backup:
+            status = "already-original"
+        elif "after_sha256" not in row:
+            status = "compare-legacy"
+        elif current == row["after_sha256"]:
+            status = "ready"
+        else:
+            status = "conflict"
+        row.update(status=status, current_sha256=current)
+    print(json.dumps({"stamp": args.stamp, "backups": rows}, indent=2))
     return 0
 
 
@@ -639,11 +758,31 @@ def main(argv: list[str] | None = None) -> int:
     cmd = sub.add_parser("diff")
     for opt in ("--claude-home", "--pipeline-root", "--source", "--plan", "--profile"):
         cmd.add_argument(opt, required=True)
+    cmd.add_argument("--json", action="store_true")
+    cmd.add_argument("--scheduler", default="none")
+    cmd.add_argument("--install-units", action="store_true")
+    cmd.add_argument("--enable-linger", action="store_true")
+    for name in ("backup-index", "restore-preview"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--claude-home", required=True)
+        cmd.add_argument("--stamp", required=True)
+        if name == "backup-index":
+            cmd.add_argument("--paths", required=True)
+        else:
+            cmd.add_argument("--pipeline-root")
     cmd = sub.add_parser("uninstall")
     cmd.add_argument("--claude-home", required=True)
     for flag in ("--confirm", "--force", "--dry-run"):
         cmd.add_argument(flag, action="store_true")
     args = parser.parse_args(argv)
+    if args.command in {"backup-index", "restore-preview"}:
+        if not re.fullmatch(r"[0-9]{8}-[0-9]{6}", args.stamp):
+            parser.error("--stamp must be YYYYMMDD-HHMMSS")
+        try:
+            return backup_index(args) if args.command == "backup-index" else restore_preview(args)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
 
     if args.command == "merge-settings":
         return merge_settings(args.src, args.dst, args.backup)

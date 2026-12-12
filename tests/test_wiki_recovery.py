@@ -123,3 +123,32 @@ def test_recovery_shares_compiler_lock(recovery):
     with module.page_lock():
         assert module.main([str(path)]) == 1
     assert not path.with_suffix(".review.json").exists()
+
+
+def test_kb_reimport_leaves_markers_untouched_until_exact_preview_is_applied(recovery, monkeypatch):
+    module, _ = recovery
+    record(recovery, kind="kb", target="kb/tools/gateway.md")
+    kb = module._compiler("kb")
+    monkeypatch.setattr(kb, "is_dry_run", lambda: False)
+    article = "articles/sample.md"
+    other = "plans/another.md"
+    assert module.utils.state_add("compile_kb", "processed", [article, other])
+    state = module.utils.STATE_PATH.read_bytes()
+    changes = [{"path": "kb/tools/gateway.md", "content": "# Gateway\n\nUpdated fact.\n"}]
+    monkeypatch.setattr(kb, "compile_article", lambda *args: (changes, "ok"))
+    plan = module.utils.BUNDLE_ROOT / "preview.json"
+    assert kb.main(["--article", article, "--preview", str(plan)]) == 0
+    target = module.utils.WIKI_ROOT / "kb/tools/gateway.md"
+    assert not target.exists()
+    assert module.utils.STATE_PATH.read_bytes() == state
+    monkeypatch.setattr(kb, "compile_article", lambda *args: pytest.fail("apply called the model"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("subsequent edit", encoding="utf-8")
+    assert kb.main(["--apply-preview", str(plan)]) == 1
+    assert target.read_text(encoding="utf-8") == "subsequent edit"
+    assert module.utils.STATE_PATH.read_bytes() == state
+    target.unlink()
+    assert kb.main(["--apply-preview", str(plan)]) == 0
+    assert kb.main(["--apply-preview", str(plan)]) == 0
+    assert target.read_text(encoding="utf-8").count("Updated fact.") == 1
+    assert kb.get_processed_files() == {article, other}

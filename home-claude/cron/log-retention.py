@@ -41,7 +41,6 @@ Schedule: weekly (see cron/registry.yaml).
 # doc reflects it. Keep it honest — it is what people read to decide whether to
 # enable this task.
 # bundle-io: offbox=nothing money=no writes=DELETES old cron/logs/*.log, cron/logs/*.jsonl, cron/logs/*.diff, cron/logs/rejected/*.txt, cron/logs/rejected/*.review.json and ~/.claude/projects/*/memory/handoff-*.md
-import os
 import re
 import sys
 import time
@@ -55,6 +54,7 @@ from utils import _load_dotenv, PROJECTS_BASE  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runs import terminal_record  # noqa: E402
+from retention import retention_days  # noqa: E402
 
 _load_dotenv()
 
@@ -105,19 +105,11 @@ def _window(var: str, default: int) -> int:
     meaning that; everybody types it meaning "turn rotation off", and a weekly
     unattended task is the worst possible place for the two to disagree.
     """
-    raw = os.environ.get(var)
-    if raw is None or raw.strip() == "":
-        return default
     try:
-        days = int(raw)
-    except ValueError:
-        log(f"ERROR: {var}={raw!r} is not an integer — refusing to prune.")
+        return retention_days(var, default)
+    except ValueError as exc:
+        log(f"ERROR: {exc} — refusing to prune.")
         sys.exit(2)
-    if days < 0 or days > 36500:
-        log(f"ERROR: {var}={days} is out of range (0..36500) — refusing to prune. "
-            "A negative window would delete every matching file.")
-        sys.exit(2)
-    return days
 
 
 # Cumulative append-only journals. They sit in logs/ next to the per-day files and

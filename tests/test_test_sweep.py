@@ -1276,9 +1276,7 @@ def test_a_partial_run_leaves_the_contract_finding_alone(sweep_env, monkeypatch,
         encoding="utf-8")
 
 
-def test_a_project_without_a_contract_is_swept_exactly_as_before(sweep_env, monkeypatch):
-    """Discovery keeps its key, its single title and its single state entry in
-    BOTH modes, whatever its neighbour declares."""
+def test_a_discovered_full_failure_survives_fast_recovery(sweep_env, monkeypatch):
     project, sent = sweep_env
     other = project.parent / "other"
     (other / "tests").mkdir(parents=True)
@@ -1290,10 +1288,24 @@ def test_a_project_without_a_contract_is_swept_exactly_as_before(sweep_env, monk
                                 "tail": "1 failed in 1.00s"})
     assert sweep.main(["--full"]) == 1
     assert seen == [(other, "other", True)]
-    assert "## " in _findings(other) and "Tests are failing: other [P2]" in _findings(other)
+    assert "Tests are failing (full): other [P2]" in _findings(other)
+    monkeypatch.setattr(sweep, "run_suite", lambda *args: _contract_res("ok"))
+    assert sweep.main([]) == 0
+    assert "Tests are failing (full): other [P2]" in _findings(other)
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
-    assert "other" in state and "other@full" not in state
+    assert state["other"]["status"] == "ok" and state["other@full"]["status"] == "failed"
     assert any("1 failed in 1.00s" in m for m in sent)
+
+
+def test_a_legacy_discovery_finding_waits_for_a_full_rerun(sweep_env, monkeypatch):
+    project, _ = sweep_env
+    sweep.append_finding(project, "demo", "demo", _contract_res("failed"))
+    sweep.save_state({"demo": {"status": "failed", "fast_seconds": 2}})
+    monkeypatch.setattr(sweep, "run_suite", lambda *args: _contract_res("ok"))
+    assert sweep.main([]) == 0
+    assert "Tests are failing: demo" in _findings(project)
+    assert sweep.main(["--full"]) == 0
+    assert "Tests are failing: demo" not in _findings(project)
 
 
 def test_dry_run_shows_the_contract_and_fails_on_its_errors(sweep_env, monkeypatch):

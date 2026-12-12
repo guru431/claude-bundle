@@ -142,14 +142,14 @@ def test_a_page_that_cannot_be_written_fails_alone(cron_copy: Path, monkeypatch)
     _collision(cron_copy, "projects/beta/setup.md", "Beta setup")
     wcr = _load(cron_copy, monkeypatch, "wcr_write_fail")
     monkeypatch.setattr(wcr, "llm_call", _merge)
-    real_write = wcr.write_page
+    real_write = wcr.atomic_write_text
 
-    def write_page(path, fm, body):
-        if "alpha" in path.as_posix():
+    def write_page(path, text):
+        if path.parts[-3:] == ("projects", "alpha", "setup.md"):
             raise PermissionError("locked by another program")
-        real_write(path, fm, body)
+        real_write(path, text)
 
-    monkeypatch.setattr(wcr, "write_page", write_page)
+    monkeypatch.setattr(wcr, "atomic_write_text", write_page)
     monkeypatch.setattr(sys, "argv", ["wiki-conflict-resolve.py", "--apply"])
 
     assert wcr.main() == 0
@@ -157,6 +157,25 @@ def test_a_page_that_cannot_be_written_fails_alone(cron_copy: Path, monkeypatch)
     assert "again" not in (cron_copy / "wiki/projects/beta/setup.md").read_text(encoding="utf-8")
     assert any("FAIL projects/alpha/setup.md" in ln for ln in wcr.log_lines)
     assert any("ok=1 failed=1" in ln for ln in wcr.log_lines)
+
+
+def test_apply_preview_requires_exact_page_and_exact_reviewed_bytes(cron_copy, monkeypatch):
+    page = cron_copy / "wiki/projects/alpha/setup.md"
+    _collision(cron_copy, "projects/alpha/setup.md", "Alpha setup")
+    wcr = _load(cron_copy, monkeypatch, "wcr_review")
+    monkeypatch.setattr(wcr, "llm_call", _merge)
+    assert wcr.main([]) == 0
+    preview = next(wcr.PREVIEW_DIR.glob("*.merged.md"))
+    original, approved = page.read_bytes(), preview.read_bytes()
+    monkeypatch.setattr(wcr, "llm_call", lambda *a, **k: pytest.fail("apply called the model"))
+    preview.write_bytes(approved + b"edited preview\n")
+    assert wcr.main(["--apply-preview", str(preview)]) == 1
+    preview.write_bytes(approved)
+    page.write_bytes(original + b"edited page\n")
+    assert wcr.main(["--apply-preview", str(preview)]) == 1
+    page.write_bytes(original)
+    assert wcr.main(["--apply-preview", str(preview)]) == 0
+    assert page.read_bytes() == approved
 
 
 def test_a_broken_manifest_withholds_every_project_page(cron_copy: Path, monkeypatch):

@@ -16,7 +16,6 @@
 BUNDLE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 LOG_DIR="$BUNDLE_ROOT/cron/logs"
-mkdir -p "$LOG_DIR"
 
 # Session 0 has no user env — read REMOTE_SSH_HOST / WIN_REMOTE_HOST /
 # PYTHON_EXE from the bundle .env with the shared safe parser
@@ -26,12 +25,6 @@ if [ -f "$(dirname "$0")/lib/dotenv.sh" ]; then
     . "$(dirname "$0")/lib/dotenv.sh"
     dotenv_load "$BUNDLE_ROOT/.env"
 fi
-if [ -f "$(dirname "$0")/lib/runtime.sh" ]; then
-    # shellcheck source=lib/runtime.sh
-    . "$(dirname "$0")/lib/runtime.sh"
-fi
-have_python || exit 1
-have_bash || exit 1
 
 # Mount points EXCLUDED from the disk check (an ERE matched against the mount
 # point). Without it `/snap/*` — squashfs images, permanently 100% full by
@@ -42,6 +35,133 @@ HEALTHCHECK_DISK_EXCLUDE="${HEALTHCHECK_DISK_EXCLUDE:-$DISK_EXCLUDE_DEFAULT}"
 
 DATE=$(date +%Y-%m-%d)
 LOG_FILE="$LOG_DIR/healthcheck_${DATE}.log"
+
+KB_PER_GB=1048576
+DISK_DIAGNOSTIC="$LOG_FILE"
+if [ "${1:-}" = --disk-preview ]; then
+    DISK_DIAGNOSTIC=/dev/stderr
+else
+    mkdir -p "$LOG_DIR"
+fi
+
+# --- Deterministic severity: free space on the tightest local filesystem ---
+# The LLM writes the EXPLANATION; it never decides whether to page. Paging is
+# driven by this check alone, so a reworded verdict can't silence an alert.
+#
+# What pages is the FREE SPACE left (HEALTHCHECK_DISK_FREE_GB, default 5), not
+# the share in use. A share of a fixed-size disk does not answer the question
+# this check exists for — is there room for tonight's work: 85% used leaves
+# 300 GB of a 2 TB disk and 19 GB of a 128 GB one. On a development box whose
+# build caches keep the system drive at 85-100%, the old 85% default paged
+# every morning for a month, and the morning the disk really filled — and cut
+# four nightly jobs off mid-write — read exactly like the thirty before it. An
+# alarm that always sounds says nothing. HEALTHCHECK_DISK_PCT still pages as
+# well, but only when you set it.
+#
+# Validate before anything depends on it. `[ "$x" -lt "$threshold" ]` with a
+# non-numeric threshold is a shell ERROR, which evaluates false — the script then
+# logs "below threshold" and, with a working LLM, exits 0 on a full disk. A typo
+# in .env must not be able to disable the one deterministic alert.
+# Args: <name> <value> <fallback> [<max>]; prints the value to use.
+disk_setting() {
+    local value="$2" max="${4:-8796093022207}"
+    case "$2" in
+        ''|*[!0-9]*)
+            echo "WARNING: $1='$2' is not a non-negative integer — using $3" >> "$DISK_DIAGNOSTIC"
+            echo "$3"; return ;;
+    esac
+    while [ "${#value}" -gt 1 ] && [ "${value#0}" != "$value" ]; do
+        value="${value#0}"
+    done
+    if [ "${#value}" -gt "${#max}" ] || [ "$value" -gt "$max" ]; then
+        echo "WARNING: $1=$2 is above $max (unreachable) — using $3" >> "$DISK_DIAGNOSTIC"
+        echo "$3"; return
+    fi
+    echo "$value"
+}
+
+# Reads "<pct> <free_kb> <filesystem>" lines. Sets DX_MIN_KB / DX_MIN_PCT /
+# DX_MIN_FS — the TIGHTEST filesystem by free space, which is what decides — and
+# DX_MAX_PCT / DX_MAX_FS, the fullest one, for the opt-in percent threshold.
+disk_extremes() {
+    DX_MIN_KB=""
+    DX_MIN_PCT=0
+    DX_MIN_FS=""
+    DX_MAX_PCT=0
+    DX_MAX_FS=""
+    local pct kb fs
+    while read -r pct kb fs; do
+        case "$pct$kb" in ''|*[!0-9]*) continue ;; esac
+        if [ -z "$DX_MIN_KB" ] || [ "$kb" -lt "$DX_MIN_KB" ]; then
+            DX_MIN_KB="$kb"
+            DX_MIN_PCT="$pct"
+            DX_MIN_FS="$fs"
+        fi
+        if [ "$pct" -gt "$DX_MAX_PCT" ]; then
+            DX_MAX_PCT="$pct"
+            DX_MAX_FS="$fs"
+        fi
+    done
+}
+
+# `df -P` rows located by their capacity field (`NN%`), not by position: the
+# filesystem name can hold spaces (Git Bash lists `C:/Program Files/Git`), and
+# so can a mount point (`/Volumes/My Disk`) — counted from the left, either
+# shifted the columns and the row was dropped without a word.
+DF_ROWS='NR > 1 { for (i = NF; i > 1; i--) if ($i ~ /^[0-9]+%$/) break
+                  if (i < 2) next
+                  fs = $(i + 1); for (j = i + 2; j <= NF; j++) fs = fs " " $j
+                  sub(/%/, "", $i); pct = $i; free = $(i - 1)
+                  if (free !~ /^[0-9]+$/) next
+                  excluded = ex != "" && fs ~ ex
+                  if (preview) {
+                      used_alert = pct_limit != "" && pct > 0 && pct >= pct_limit
+                      free_alert = free < free_limit
+                      reason = (free_alert ? " free-space" : "") (used_alert ? " capacity" : "")
+                      printf "%s: free=%s KiB, used=%s%%, %s\n", fs, free, pct, \
+                          excluded ? "excluded by mount rule" : (reason == "" ? "ok" : "threshold:" reason)
+                  } else if (!excluded) print pct, free, prefix fs }'
+
+DISK_FREE_MIN_GB=$(disk_setting HEALTHCHECK_DISK_FREE_GB "${HEALTHCHECK_DISK_FREE_GB:-5}" 5)
+# The exclude too: awk dies on an ERE it cannot compile, the df filter printed
+# nothing, and "no local filesystem measured" meant no disk alert at all.
+if ! awk -v ex="$HEALTHCHECK_DISK_EXCLUDE" 'BEGIN { x = ("" ~ ex) }' >/dev/null 2>&1; then
+    echo "WARNING: HEALTHCHECK_DISK_EXCLUDE='$HEALTHCHECK_DISK_EXCLUDE' is not a valid ERE — using the default" >> "$DISK_DIAGNOSTIC"
+    HEALTHCHECK_DISK_EXCLUDE="$DISK_EXCLUDE_DEFAULT"
+fi
+DISK_THRESHOLD=""
+if [ -n "${HEALTHCHECK_DISK_PCT:-}" ]; then
+    DISK_THRESHOLD=$(disk_setting HEALTHCHECK_DISK_PCT "$HEALTHCHECK_DISK_PCT" 85 100)
+fi
+if [ "${1:-}" = --disk-preview ]; then
+    if [ "$#" -ne 2 ] || { [ "$2" != - ] && [ ! -r "$2" ]; }; then
+        printf "%s\n" "usage: claude-healthcheck.sh --disk-preview DF_FILE (or - for stdin)" >&2
+        exit 2
+    fi
+    printf "Thresholds: free < %s GiB, used >= %s; mount exclude: %s\n" \
+        "$DISK_FREE_MIN_GB" "${DISK_THRESHOLD:-disabled}" "$HEALTHCHECK_DISK_EXCLUDE"
+    if [ "$2" != - ]; then exec < "$2"; fi
+    LC_ALL=C awk -v ex="$HEALTHCHECK_DISK_EXCLUDE" -v preview=1 \
+        -v free_limit="$(( DISK_FREE_MIN_GB * KB_PER_GB ))" -v pct_limit="$DISK_THRESHOLD" "$DF_ROWS"
+    exit $?
+fi
+
+disk_extremes <<EOF
+$(df -P -l 2>/dev/null | awk -v ex="$HEALTHCHECK_DISK_EXCLUDE" -v prefix="" "$DF_ROWS")
+EOF
+MIN_FREE_KB="$DX_MIN_KB"
+MIN_FREE_PCT="$DX_MIN_PCT"
+MIN_FREE_FS="$DX_MIN_FS"
+MAX_DISK_PCT="$DX_MAX_PCT"
+MAX_DISK_FS="$DX_MAX_FS"
+
+# --- Runtime and local metrics ---
+if [ -f "$(dirname "$0")/lib/runtime.sh" ]; then
+    # shellcheck source=lib/runtime.sh
+    . "$(dirname "$0")/lib/runtime.sh"
+fi
+have_python || exit 1
+have_bash || exit 1
 
 echo "=== Claude Healthcheck $(date '+%Y-%m-%d %H:%M:%S') ===" >> "$LOG_FILE"
 
@@ -115,92 +235,6 @@ $(local_top_procs)
 --- disk ---
 $(df -h 2>/dev/null || powershell.exe -Command 'Get-CimInstance Win32_LogicalDisk | Select-Object Caption,FreeSpace,Size | Format-Table -AutoSize')
 "
-
-# --- Deterministic severity: free space on the tightest local filesystem ---
-# The LLM writes the EXPLANATION; it never decides whether to page. Paging is
-# driven by this check alone, so a reworded verdict can't silence an alert.
-#
-# What pages is the FREE SPACE left (HEALTHCHECK_DISK_FREE_GB, default 5), not
-# the share in use. A share of a fixed-size disk does not answer the question
-# this check exists for — is there room for tonight's work: 85% used leaves
-# 300 GB of a 2 TB disk and 19 GB of a 128 GB one. On a development box whose
-# build caches keep the system drive at 85-100%, the old 85% default paged
-# every morning for a month, and the morning the disk really filled — and cut
-# four nightly jobs off mid-write — read exactly like the thirty before it. An
-# alarm that always sounds says nothing. HEALTHCHECK_DISK_PCT still pages as
-# well, but only when you set it.
-#
-# Validate before anything depends on it. `[ "$x" -lt "$threshold" ]` with a
-# non-numeric threshold is a shell ERROR, which evaluates false — the script then
-# logs "below threshold" and, with a working LLM, exits 0 on a full disk. A typo
-# in .env must not be able to disable the one deterministic alert.
-# Args: <name> <value> <fallback> [<max>]; prints the value to use.
-disk_setting() {
-    case "$2" in
-        ''|*[!0-9]*)
-            echo "WARNING: $1='$2' is not a non-negative integer — using $3" >> "$LOG_FILE"
-            echo "$3"; return ;;
-    esac
-    if [ -n "${4:-}" ] && [ "$2" -gt "$4" ]; then
-        echo "WARNING: $1=$2 is above $4 (unreachable) — using $3" >> "$LOG_FILE"
-        echo "$3"; return
-    fi
-    echo "$2"
-}
-
-# Reads "<pct> <free_kb> <filesystem>" lines. Sets DX_MIN_KB / DX_MIN_PCT /
-# DX_MIN_FS — the TIGHTEST filesystem by free space, which is what decides — and
-# DX_MAX_PCT / DX_MAX_FS, the fullest one, for the opt-in percent threshold.
-disk_extremes() {
-    DX_MIN_KB=""
-    DX_MIN_PCT=0
-    DX_MIN_FS=""
-    DX_MAX_PCT=0
-    DX_MAX_FS=""
-    local pct kb fs
-    while read -r pct kb fs; do
-        case "$pct$kb" in ''|*[!0-9]*) continue ;; esac
-        if [ -z "$DX_MIN_KB" ] || [ "$kb" -lt "$DX_MIN_KB" ]; then
-            DX_MIN_KB="$kb"
-            DX_MIN_PCT="$pct"
-            DX_MIN_FS="$fs"
-        fi
-        if [ "$pct" -gt "$DX_MAX_PCT" ]; then
-            DX_MAX_PCT="$pct"
-            DX_MAX_FS="$fs"
-        fi
-    done
-}
-
-# `df -P` rows located by their capacity field (`NN%`), not by position: the
-# filesystem name can hold spaces (Git Bash lists `C:/Program Files/Git`), and
-# so can a mount point (`/Volumes/My Disk`) — counted from the left, either
-# shifted the columns and the row was dropped without a word.
-DF_ROWS='NR > 1 { for (i = NF; i > 1; i--) if ($i ~ /^[0-9]+%$/) break
-                  if (i < 2) next
-                  fs = $(i + 1); for (j = i + 2; j <= NF; j++) fs = fs " " $j
-                  if (ex != "" && fs ~ ex) next
-                  sub(/%/, "", $i); print $i, $(i - 1), prefix fs }'
-
-DISK_FREE_MIN_GB=$(disk_setting HEALTHCHECK_DISK_FREE_GB "${HEALTHCHECK_DISK_FREE_GB:-5}" 5)
-# The exclude too: awk dies on an ERE it cannot compile, the df filter printed
-# nothing, and "no local filesystem measured" meant no disk alert at all.
-if ! awk -v ex="$HEALTHCHECK_DISK_EXCLUDE" 'BEGIN { x = ("" ~ ex) }' >/dev/null 2>&1; then
-    echo "WARNING: HEALTHCHECK_DISK_EXCLUDE='$HEALTHCHECK_DISK_EXCLUDE' is not a valid ERE — using the default" >> "$LOG_FILE"
-    HEALTHCHECK_DISK_EXCLUDE="$DISK_EXCLUDE_DEFAULT"
-fi
-DISK_THRESHOLD=""
-if [ -n "${HEALTHCHECK_DISK_PCT:-}" ]; then
-    DISK_THRESHOLD=$(disk_setting HEALTHCHECK_DISK_PCT "$HEALTHCHECK_DISK_PCT" 85 100)
-fi
-disk_extremes <<EOF
-$(df -P -l 2>/dev/null | awk -v ex="$HEALTHCHECK_DISK_EXCLUDE" -v prefix="" "$DF_ROWS")
-EOF
-MIN_FREE_KB="$DX_MIN_KB"
-MIN_FREE_PCT="$DX_MIN_PCT"
-MIN_FREE_FS="$DX_MIN_FS"
-MAX_DISK_PCT="$DX_MAX_PCT"
-MAX_DISK_FS="$DX_MAX_FS"
 
 # --- Optional: remote Linux server via SSH ---
 # Set REMOTE_SSH_HOST in the bundle .env (read above) or in the process env
@@ -380,7 +414,6 @@ fi
 # deterministic checks — local disk, remote disk, the monitor dead-man switch
 # below and the LLM chain above; the LLM text is the alert body (truncated to
 # stay under Telegram's 4096-char limit).
-KB_PER_GB=1048576
 MIN_FREE_GB=$(( ${MIN_FREE_KB:-0} / KB_PER_GB ))
 REMOTE_MIN_GB=$(( ${REMOTE_MIN_KB:-0} / KB_PER_GB ))
 DISK_NOTE="no local filesystem measured"

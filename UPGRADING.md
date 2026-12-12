@@ -47,6 +47,17 @@ explains why things changed; this file says what to do about it.
 
 ## Unreleased
 
+### Test sweep state and install backup previews
+
+The fast and full test sweeps now record separate results for discovered
+pytest suites. The first conclusive full run reconciles any existing
+shared finding. Run a full sweep for the affected project if you need to
+reconcile its previous result before the next scheduled run.
+
+New upgrades record checksums for both sibling backups and the dated
+backup directory. Older backups remain available for manual comparison
+via the restore preview described in [INSTALL.md](INSTALL.md).
+
 ### Explicit uninstall confirmation and custom-header credentials
 
 Uninstall now requires `--confirm` on POSIX or `-Confirm` on Windows even

@@ -27,7 +27,7 @@ def _block() -> str:
     text = SCRIPT.read_text(encoding="utf-8")
     exclude = re.search(r"^DISK_EXCLUDE_DEFAULT=.*\nHEALTHCHECK_DISK_EXCLUDE=.*$", text, re.M)
     block = re.search(r"^# --- Deterministic severity: free space on the tightest local "
-                      r"filesystem ---\n(.*?)^# --- Optional: remote Linux server", text,
+                      r"filesystem ---\n(.*?)^# --- Runtime and local metrics", text,
                       re.M | re.S)
     assert exclude and block, "the disk block moved — update this test"
     return exclude.group(0) + "\n" + block.group(1)
@@ -43,7 +43,7 @@ def measure(bash: str, tmp_path: Path, df_rows: list[tuple], **env) -> dict:
               for fs, size, used, free, pct, mount in df_rows]
     (tmp_path / "df.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     log = tmp_path / "hc.log"
-    script = (f'LOG_FILE="{log.as_posix()}"\n'
+    script = (f'DISK_DIAGNOSTIC="{log.as_posix()}"\n'
               f'df() {{ cat "{(tmp_path / "df.txt").as_posix()}"; }}\n'
               + _block() +
               '\nfor v in MIN_FREE_KB MIN_FREE_FS MIN_FREE_PCT MAX_DISK_PCT MAX_DISK_FS '

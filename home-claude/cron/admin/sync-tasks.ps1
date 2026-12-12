@@ -37,6 +37,7 @@
 
 param(
     [switch]$DryRun,
+    [switch]$PlanJson,
     [switch]$Force,
     [switch]$Adopt,
     [switch]$Unregister,
@@ -130,6 +131,7 @@ if ($ArgsFile) {
     while ($i -lt $tokens.Count) {
         $t = $tokens[$i]; $i++
         if     ($t -eq '-DryRun') { $DryRun = $true }
+        elseif ($t -eq '-PlanJson') { $PlanJson = $true }
         elseif ($t -eq '-Force')  { $Force  = $true }
         elseif ($t -eq '-Adopt')  { $Adopt  = $true }
         elseif ($t -eq '-Unregister') { $Unregister = $true }
@@ -147,7 +149,7 @@ if ($ArgsFile) {
         }
         else {
             Write-Host "ERROR: unsupported argument '$t'" -ForegroundColor Red
-            Write-Host "       Allowed: -DryRun -Force -Adopt -Unregister -Verify -Detail -Only <names> -RegistryPath <path> -LogPath <path>" -ForegroundColor Red
+            Write-Host "       Allowed: -DryRun -PlanJson -Force -Adopt -Unregister -Verify -Detail -Only <names> -RegistryPath <path> -LogPath <path>" -ForegroundColor Red
             exit 1
         }
     }
@@ -156,6 +158,26 @@ if ($ArgsFile) {
 # no array, so [string[]]$Only got ONE string 'A,B', no task matched it, and the
 # sync finished empty with exit 0. The -ArgsFile path above splits already.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+if ($PlanJson) {
+    if ($Verify -or $Unregister -or $LogPath) {
+        Write-Error "-PlanJson previews sync and cannot be combined with -Verify, -Unregister or -LogPath"
+    }
+    $DryRun = $true
+    function Write-Host {
+        param([string]$Message, [string]$ForegroundColor)
+        if ($Message -like 'ERROR:*') { [Console]::Error.WriteLine($Message) }
+    }
+}
+$planRows = [System.Collections.Generic.List[object]]::new()
+function Add-PlanRow([string]$name, [string]$action, [string[]]$fields, [string]$reason) {
+    if ($PlanJson) {
+        $row = @{ name = $name; target = 'windows'; action = $action
+                  fields = @($fields | Where-Object { $_ }); reason = $null }
+        if ($reason) { $row.reason = $reason }
+        $planRows.Add($row)
+    }
+}
 
 # ── default log path: %TEMP%\sync-tasks_<timestamp>.log ──────────────────────
 # A DRY RUN changes nothing and therefore has nothing to keep a record of. It
@@ -890,6 +912,7 @@ foreach ($task in $reg.tasks) {
     # precisely to say it should not.
     if ("$($task.platform)".ToLower() -eq 'posix') {
         Write-Host ("[skipped: posix-only] " + $task.name + " — platform: posix, this task belongs to systemd/launchd") -ForegroundColor DarkGray
+        Add-PlanRow $task.name skip @() platform
         $summary.posix_only++
         continue
     }
@@ -898,6 +921,7 @@ foreach ($task in $reg.tasks) {
         $actionInfo = Build-Action $task $launcher
     } catch {
         Write-Host ("[skipped  ] " + $task.name + " — action: " + $_.Exception.Message) -ForegroundColor DarkYellow
+        Add-PlanRow $task.name skip @() invalid-action
         $summary.skipped++
         continue
     }
@@ -907,6 +931,7 @@ foreach ($task in $reg.tasks) {
         $triggerXml = Build-XmlTrigger $task.trigger $task.startup_delay $task.repeat_every $task.repeat_for
     } catch {
         Write-Host ("[skipped  ] " + $task.name + " — trigger: " + $_.Exception.Message) -ForegroundColor DarkYellow
+        Add-PlanRow $task.name skip @() invalid-trigger
         $summary.skipped++
         continue
     }
@@ -919,6 +944,7 @@ foreach ($task in $reg.tasks) {
     $sessionZeroProblem = Get-SessionZeroProblem $task $launcher $wantedExec $logonType
     if ($sessionZeroProblem) {
         Write-Host $sessionZeroProblem -ForegroundColor DarkYellow
+        Add-PlanRow $task.name skip @() session-zero-path
         $summary.skipped++
         continue
     }
@@ -940,6 +966,7 @@ foreach ($task in $reg.tasks) {
     } | Select-Object -First 1
     if ($missing) {
         Write-Host ("[skipped: missing target] " + $task.name + " — '" + $missing + "' does not exist") -ForegroundColor DarkYellow
+        Add-PlanRow $task.name skip @() missing-target
         $summary.skipped++
         continue
     }
@@ -954,6 +981,7 @@ foreach ($task in $reg.tasks) {
     # over must be a deliberate act (-Adopt).
     if ($current -and -not $Adopt -and -not (Test-ManagedDescription "$($current.description)" $marker)) {
         Write-Host ("[skipped: foreign task] " + $task.name + " — existing task has no '" + $marker + "' marker; not overwriting. Re-run with -Adopt to take it over.") -ForegroundColor DarkYellow
+        Add-PlanRow $task.name skip @() foreign-task
         $summary.skipped++
         continue
     }
@@ -1050,6 +1078,7 @@ foreach ($task in $reg.tasks) {
     # and the permanent drift hides the genuine change. Both the AtLogOn <Delay>
     # gap and the Monthly trigger-type mismatch above were found this way.
     $changeReasons = @()
+    $changeFields = @()
     if ($current) {
         $checks = [ordered]@{
             action      = @($action_needs_change,      $wantedArgs,             $current.args)
@@ -1072,13 +1101,27 @@ foreach ($task in $reg.tasks) {
             repetition  = @($repeat_needs_change,      "$wantedRepeatEvery/$wantedRepeatFor",        "$($current.repeatInterval)/$($current.repeatDuration)")
         }
         foreach ($k in $checks.Keys) {
-            if ($checks[$k][0]) { $changeReasons += "$k (want '$($checks[$k][1])' / have '$($checks[$k][2])')" }
+            if ($checks[$k][0]) {
+                $changeReasons += "$k (want '$($checks[$k][1])' / have '$($checks[$k][2])')"
+                $changeFields += switch ($k) {
+                    actionCount { 'action' }
+                    { $_ -in @('triggerCount', 'triggerTime', 'triggerType', 'daysOfWeek', 'daysOfMonth') } { 'trigger' }
+                    default { $k }
+                }
+            }
         }
     }
     $verb = if ($current) {
         if ($Force -or $changeReasons.Count -gt 0) { 'updated' } else { 'unchanged' }
     } else { 'created' }
 
+    if ($PlanJson) {
+        $action = @{ created = 'create'; updated = 'update'; unchanged = 'keep' }[$verb]
+        $reason = if ($verb -eq 'updated' -and -not $changeFields) { 'force' }
+        Add-PlanRow $task.name $action @($changeFields | Sort-Object -Unique) $reason
+        $summary[$verb]++
+        continue
+    }
     Write-Host ("[{0,-9}] {1}" -f $verb, $task.name) -ForegroundColor (
         @{ created='Green'; updated='Yellow'; unchanged='DarkGray'; skipped='DarkGray'; failed='Red' }[$verb]
     )
@@ -1134,6 +1177,9 @@ $script:_cachedPassword = $null
 [System.GC]::Collect()
 
 Write-Host ""
+if ($PlanJson) {
+    @{ scheduler = 'windows'; tasks = @($planRows.ToArray()) } | ConvertTo-Json -Depth 6
+}
 Write-Host "=== Summary ===" -ForegroundColor Cyan
 $summary.GetEnumerator() | Sort-Object Name | ForEach-Object {
     Write-Host ("  {0,-10} {1}" -f $_.Key, $_.Value)

@@ -9,6 +9,59 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def resume_offset(processed: set[str], project: str, name: str, size: int,
+                  legacy_projects=()) -> int | None:
+    """Byte offset to resume this JSONL from, or None when nothing is new.
+
+    The number in the key is HOW FAR INTO THE FILE this phase has already read.
+    It used to be the file's SIZE, which looks identical for a finished session
+    and is wrong for an open one: a session that grew between nights simply
+    looked new, so the WHOLE transcript was re-read and re-sent — the same
+    conversation billed twice, digested twice, and appended to a second daily.
+    An offset makes the re-read a delta (see utils.parse_jsonl_delta).
+
+    Returns 0 for a file never seen (read it whole), None when the recorded
+    offset already covers it, and the offset otherwise. A file SHORTER than the
+    recorded offset was truncated or rotated, so the offset means nothing and it
+    is read whole — the same fallback parse_jsonl_delta makes.
+
+    This is also why the old `@size` keys need no migration: a size IS the
+    offset of a fully-read file, so an existing state skips exactly what it used
+    to skip and re-reads a grown file only from where it stopped.
+
+    A file used to collect one key per night and the MAX won. Recording now
+    replaces the file's previous keys (processed_key_prefixes), so the max is
+    the one offset; older states still carry several until each file's next
+    recording clears them.
+
+    `legacy_projects` are the other names this file's state may be recorded under
+    (see jsonl_state_names): without them, the first run after a change to how
+    project names are derived would re-send every session of every project whose
+    name it changed.
+    """
+    names = [project, *(n for n in legacy_projects if n and n != project)]
+    if name in processed:  # legacy bare-name key: finished
+        return None
+    done = -1
+    for n in names:
+        key_base = f"{n}/{name}" if n else name
+        if key_base in processed:  # legacy size-less key: finished
+            return None
+        prefix = f"{key_base}@"
+        for key in processed:
+            if key.startswith(prefix):
+                tail = key[len(prefix):]
+                if tail.isdigit():
+                    done = max(done, int(tail))
+    if done < 0:
+        return 0
+    if done > size:
+        return 0      # truncated or replaced — the recorded offset is meaningless
+    if done == size:
+        return None   # nothing written since the last run
+    return done
+
+
 def validate_session_projects(raw, project_map: dict) -> dict[str, dict]:
     """Portable cwd ownership schema, shared by runtime and offline self-test."""
     result = {}

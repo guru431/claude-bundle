@@ -20,10 +20,13 @@ calls are a self-DoS via HTTP 429.
 Usage:
   python wiki-conflict-resolve.py --limit 3            # preview 3 pages
   python wiki-conflict-resolve.py --limit 3 --apply    # write them
+  python wiki-conflict-resolve.py --apply-preview PATH # apply one reviewed file locally
 """
 
 import argparse
 import difflib
+import hashlib
+import json
 import re
 import sys
 from datetime import datetime
@@ -38,9 +41,10 @@ if hasattr(sys.stderr, "reconfigure"):
 sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
 from utils import (  # noqa: E402
     BUNDLE_ROOT, WIKI_ROOT, WIKI_NON_PAGES, atomic_write_text, is_dry_run,
-    llm_call, project_allowed, read_page, write_page,
+    llm_call, manifest_broken, project_allowed, read_page, render_page,
 )
 from untrusted import fence  # noqa: E402
+from wiki_recovery import fingerprint, page_lock  # noqa: E402
 
 PROMPT_PATH = BUNDLE_ROOT / "cron" / "prompts" / "wiki-conflict-merge.md"
 LOG_DIR = BUNDLE_ROOT / "cron" / "logs"
@@ -175,19 +179,67 @@ def merged_is_sane(original: str, merged: str) -> tuple[bool, str]:
     return True, ""
 
 
-def main() -> int:
+def preview_path(rel: str) -> Path:
+    parts = rel.removesuffix(".md").split("/")
+    name = "__".join(part.replace("%", "%25").replace("__", "%5F%5F") for part in parts)
+    return PREVIEW_DIR / (name + ".merged.md")
+
+
+def apply_preview(preview: Path) -> None:
+    if preview.is_symlink():
+        raise ValueError("the preview is a link")
+    preview = preview.resolve()
+    preview.relative_to(PREVIEW_DIR.resolve())
+    if not preview.name.endswith(".merged.md"):
+        raise ValueError("select a .merged.md preview")
+    receipt_path = preview.with_suffix(".json")
+    if receipt_path.is_symlink():
+        raise ValueError("the preview receipt is a link")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    page = WIKI_ROOT / receipt["path"]
+    rel = page.resolve().relative_to(WIKI_ROOT.resolve())
+    if (rel.as_posix() != receipt["path"] or preview != preview_path(rel.as_posix()).resolve()
+            or manifest_broken()
+            or not page_allowed(page) or not page.is_file()):
+        raise ValueError("preview target is unavailable or denied")
+    after = preview.read_bytes()
+    if hashlib.sha256(after).hexdigest() != receipt["preview_sha256"]:
+        raise ValueError("preview changed since it was generated")
+    with page_lock():
+        before = fingerprint(page)
+        if before == receipt["preview_sha256"]:
+            print(f"Already applied: {rel.as_posix()}")
+            return
+        if before != receipt["page_sha256"]:
+            raise ValueError("source page changed since preview")
+        atomic_write_text(page, after.decode("utf-8"))
+    print(f"Applied reviewed merge: {rel.as_posix()}")
+
+
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=3)
-    ap.add_argument("--apply", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="generate and apply new merges")
+    mode.add_argument("--apply-preview", type=Path, help="apply one saved .merged.md file without an LLM")
     ap.add_argument("--dry-run", "--no-llm", dest="dry_run", action="store_true",
                     help="list the pages that WOULD be merged; make no LLM call")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.limit < 1:
         ap.error("--limit must be at least 1")
 
     # `dry_run_until` promises the same brake on EVERY phase, and this script —
     # which sends whole pages to a provider — was the one that ignored it.
     dry = args.dry_run or is_dry_run()
+    if args.apply_preview:
+        try:
+            if dry:
+                raise ValueError("dry-run policy is active")
+            apply_preview(args.apply_preview)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        return 0
 
     if not PROMPT_PATH.exists():
         print(f"ERROR: prompt not found: {PROMPT_PATH}", file=sys.stderr)
@@ -223,6 +275,10 @@ def main() -> int:
     try:
         for f in pages[:args.limit]:
             rel = f.relative_to(WIKI_ROOT).as_posix()
+            if f.resolve() != WIKI_ROOT.resolve() / rel:
+                log(f"  SKIP {rel}: redirected path")
+                continue
+            before_sha = fingerprint(f)
             fm, body = read_page(f)
             # FENCED, like every other prompt in the bundle. This was the one place
             # a whole page — attacker-influenced text, since a page is compiled out
@@ -248,12 +304,20 @@ def main() -> int:
             # Named after the page's PATH, not its stem: the same stem in two
             # projects is normal (setup, overview), and the second preview
             # overwrote the first.
-            preview = PREVIEW_DIR / (rel.removesuffix(".md").replace("/", "__") + ".merged.md")
-            atomic_write_text(preview, merged)
+            if fingerprint(f) != before_sha:
+                log(f"  FAIL {rel}: source page changed during generation")
+                failed += 1
+                continue
+            preview = preview_path(rel)
+            rendered = render_page(f, fm, merged)
+            atomic_write_text(preview, rendered)
+            receipt = {"path": rel, "page_sha256": before_sha,
+                       "preview_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest()}
+            atomic_write_text(preview.with_suffix(".json"), json.dumps(receipt))
             if args.apply:
                 try:
-                    write_page(f, fm, merged)
-                except OSError as e:
+                    apply_preview(preview)
+                except (OSError, ValueError) as e:
                     # A full disk, permissions, a file locked by an editor: one
                     # page must not stop the rest of the batch.
                     log(f"  FAIL {rel}: could not write: {e}")
@@ -261,7 +325,7 @@ def main() -> int:
                     continue
                 log(f"  MERGED {rel}: {len(body)} → {len(merged)} chars")
             else:
-                log(f"  PREVIEW {rel}: {len(body)} → {len(merged)} chars → {preview.name}")
+                log(f"  PREVIEW {rel}: {len(body)} → {len(merged)} chars → {preview}")
             ok += 1
 
         log(f"done: ok={ok} failed={failed} "

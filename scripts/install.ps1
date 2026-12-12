@@ -54,7 +54,10 @@ param(
     # Preview only: compare the deployment against this bundle and print which
     # files would be new / modified / unchanged, plus files a previous install
     # wrote that the bundle no longer ships. Writes nothing, installs nothing.
-    [switch]$Diff
+    [switch]$Diff,
+    [switch]$DiffJson,
+    [ValidatePattern('^[0-9]{8}-[0-9]{6}$')]
+    [string]$RestorePreview
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,6 +73,7 @@ if ($script:haveDotEnv) { . $script:dotEnvLib }
 
 # PipelineRoot follows ClaudeHome unless asked otherwise, so the one-root case
 # (including a sandbox -InstallPath) behaves exactly as it always did.
+$pipelineRootExplicit = $PSBoundParameters.ContainsKey('PipelineRoot')
 if (-not $PipelineRoot) { $PipelineRoot = $ClaudeHome }
 $homeFull = [System.IO.Path]::GetFullPath($ClaudeHome)
 $pipeFull = [System.IO.Path]::GetFullPath($PipelineRoot)
@@ -173,6 +177,7 @@ function Add-Written($src, $dst, $rootName) {
 # copy (bootstrap-registry.ps1 rewrites registry.yaml), and the uninstaller
 # compares against the tree as it looked when the install finished.
 function Write-Manifest($tier) {
+    Write-BackupIndex
     if ($DryRun) { Info "[dry-run] would write .bundle-manifest.json ($($script:written.Count) files)"; return }
     $files = @()
     $seen = @{}
@@ -230,6 +235,72 @@ function Write-Manifest($tier) {
 $script:backupStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $script:backupDir = Join-Path $ClaudeHome ".bundle-backup-$script:backupStamp"
 $script:backedUp = New-Object System.Collections.Generic.List[string]
+$script:backupEntries = @{}
+
+function Record-Backup([string]$original, [string]$copy) {
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($original)
+    $script:backupEntries[$full] = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($copy)
+}
+
+function Write-BackupIndex {
+    if (-not $script:backupEntries.Count) { return }
+    $rows = foreach ($original in ($script:backupEntries.Keys | Sort-Object)) {
+        $copy = $script:backupEntries[$original]
+        @{
+            original = $original
+            backup = $copy
+            before_sha256 = Get-Sha256 $copy
+            after_sha256 = $(if (Test-Path -LiteralPath $original -PathType Leaf) { Get-Sha256 $original } else { $null })
+        }
+    }
+    New-Item -ItemType Directory -Force -Path $script:backupDir | Out-Null
+    $json = @{ backups = @($rows) } | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText((Join-Path $script:backupDir 'backup-index.json'), $json,
+        [System.Text.UTF8Encoding]::new($false))
+}
+
+function Invoke-RestorePreview {
+    $dir = Join-Path $ClaudeHome ".bundle-backup-$RestorePreview"
+    $index = Join-Path $dir 'backup-index.json'
+    if (Test-Path -LiteralPath $index -PathType Leaf) {
+        $data = Get-Content -LiteralPath $index -Raw -Encoding UTF8 | ConvertFrom-Json
+        $rows = @($data.backups)
+    } else {
+        $prev = Read-InstallManifest
+        $pipeline = if ($pipelineRootExplicit -or -not $prev.pipeline_root) { $PipelineRoot }
+            else { $prev.pipeline_root }
+        $rows = @()
+        foreach ($candidate in @((Join-Path $ClaudeHome 'CLAUDE.md'), (Join-Path $ClaudeHome 'settings.json'),
+                                  (Join-Path $env:USERPROFILE '.codex/AGENTS.md'))) {
+            $copy = "$candidate.bak-$RestorePreview"
+            if (Test-Path -LiteralPath $copy -PathType Leaf) {
+                $rows += [pscustomobject]@{ original = $candidate; backup = $copy }
+            }
+        }
+        if (Test-Path -LiteralPath $dir -PathType Container) {
+            foreach ($item in (Get-ChildItem -LiteralPath $dir -File -Recurse)) {
+                $rel = Get-RelPath $item.FullName $dir
+                $base = if ($rel -match '^(cron|bin|wiki)/') { $pipeline } else { $ClaudeHome }
+                $rows += [pscustomobject]@{ original = (Join-Path $base $rel); backup = $item.FullName }
+            }
+        }
+    }
+    foreach ($row in $rows) {
+        $backupHash = if (Test-Path -LiteralPath $row.backup -PathType Leaf) { Get-Sha256 $row.backup }
+        $currentHash = if ($row.original -and (Test-Path -LiteralPath $row.original -PathType Leaf)) {
+            Get-Sha256 $row.original
+        } else { $null }
+        $status = if (-not $backupHash -or ($row.before_sha256 -and $backupHash -ne $row.before_sha256)) {
+            'backup-unavailable-or-changed'
+        } elseif ($currentHash -eq $backupHash) { 'already-original' }
+        elseif (-not $row.PSObject.Properties['after_sha256']) { 'compare-legacy' }
+        elseif ($currentHash -eq $row.after_sha256) { 'ready' }
+        else { 'conflict' }
+        $row | Add-Member -NotePropertyName status -NotePropertyValue $status
+        $row | Add-Member -NotePropertyName current_sha256 -NotePropertyValue $currentHash
+    }
+    @{ stamp = $RestorePreview; backups = @($rows) } | ConvertTo-Json -Depth 5
+}
 
 function Backup-Overwrites($src, $dst, $label) {
     if (-not (Test-Path $dst)) { return }
@@ -244,6 +315,7 @@ function Backup-Overwrites($src, $dst, $label) {
         $bak = Join-Path $script:backupDir (Join-Path $label $rel)
         New-Item -ItemType Directory -Force -Path (Split-Path $bak -Parent) | Out-Null
         Copy-Item $target $bak -Force
+        Record-Backup $target $bak
         $script:backedUp.Add("$label/$($rel.Replace('\','/'))")
     }
 }
@@ -483,7 +555,11 @@ function Read-InstallManifest {
             # notes and its registry decision, and there "diffing" said nothing.
             $consequence = if ($Diff) { 'diffing against the source only' }
                            else { 'treated as a first install: no upgrade notes, and the install replaces it with a new manifest' }
-            Warn "could not parse $p ($($_.Exception.Message)) — $consequence"
+            if ($DiffJson -or $RestorePreview) {
+                [Console]::Error.WriteLine("could not parse $p")
+            } else {
+                Warn "could not parse $p ($($_.Exception.Message)) — $consequence"
+            }
         }
     }
     return $script:_manifest
@@ -532,6 +608,7 @@ function Get-PlannedFiles {
 # ── -Diff: what an install would change, without changing it ─────────────────
 function Invoke-BundleDiff {
     $mf = Read-InstallManifest
+    if ($DiffJson) { Write-DiffJson $mf; return }
     Info ""
     Info "=== claude-bundle install diff (nothing will be written) ==="
     Info "Profile:      $Profile"
@@ -584,6 +661,93 @@ function Invoke-BundleDiff {
     Info "  A cron/registry.yaml edited since it was bootstrapped, and a wiki/index.md changed since the last install, are preserved, not replaced."
     Info "  Anything 'modified' is backed up to .bundle-backup-<stamp>\ by a real install."
     Info "Nothing was written. Drop -Diff to install."
+}
+
+function Write-DiffJson($mf) {
+    $script:previousManifest = $mf
+    $bases = @{ claude_home = $ClaudeHome; pipeline_root = $PipelineRoot }
+    $files = [ordered]@{}
+    function Add-Plan($rootName, $path, $action, $backup = $null, [bool]$external = $false) {
+        $files["$rootName|$path"] = @{
+            root = $rootName; path = $path; action = $action; backup = $backup
+            outside_install_roots = $external
+        }
+    }
+    $planned = @(Get-PlannedFiles)
+    if ($Profile -eq 'full') {
+        $switchRoot = if ($rootsSplit) { 'pipeline_root' } else { 'claude_home' }
+        foreach ($name in @('claude-switch.ps1', 'get-key.ps1')) {
+            $source = Join-Path $root "scripts/$name"
+            if (Test-Path -LiteralPath $source -PathType Leaf) {
+                $planned += @{ root = $switchRoot; path = $name; src = $source; optional = (-not $NonInteractive) }
+            }
+        }
+    }
+    foreach ($entry in $planned) {
+        $path = $entry.path
+        $dest = Join-Path $bases[$entry.root] $path
+        $backup = $null
+        if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) { $action = 'create' }
+        else {
+            $same = (Get-Sha256 $dest) -eq (Get-Sha256 $entry.src)
+            if ($path -eq 'settings.json') {
+                try {
+                    $settings = Get-Content -LiteralPath $dest -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $action = if ($settings -is [pscustomobject]) { 'merge' } else { 'preserve' }
+                } catch { $action = 'preserve' }
+                if (-not $same) { $backup = 'sibling' }
+            } elseif (($path -eq 'cron/registry.yaml' -and (Test-KeepRegistry $dest)) -or
+                      ($path -eq 'wiki/index.md' -and (Test-KeepWikiIndex $dest))) {
+                $action = 'preserve'
+                if (-not $same) { $backup = 'backup-directory' }
+            } elseif ($same) { $action = 'unchanged' }
+            else {
+                $action = 'replace'
+                if ($path -eq 'CLAUDE.md') { $backup = 'sibling' }
+                elseif ($path -match '^(skills|commands|agents|hooks|wiki|bin|cron)/' -and
+                        $path -ne 'cron/lib/dotenv.ps1') { $backup = 'backup-directory' }
+            }
+        }
+        Add-Plan $entry.root $path $action $backup
+        if ($entry.optional) { $files["$($entry.root)|$path"].optional = $true }
+    }
+    foreach ($entry in @($mf.written)) {
+        if ($entry -and $bases.ContainsKey([string]$entry.root) -and
+            -not $files.Contains("$($entry.root)|$($entry.path)")) {
+            Add-Plan $entry.root $entry.path retired
+        }
+    }
+    Add-Plan claude_home .bundle-manifest.json regenerate
+    if ($Profile -eq 'full') {
+        foreach ($name in @('.env', 'bundle.local.yaml')) {
+            $action = if (Test-Path -LiteralPath (Join-Path $PipelineRoot $name) -PathType Leaf) {
+                if ($name -eq '.env') { 'fill-empty-values' } else { 'preserve' }
+            } else { 'create' }
+            Add-Plan pipeline_root $name $action
+        }
+        $codex = Join-Path $env:USERPROFILE '.codex/AGENTS.md'
+        $exists = Test-Path -LiteralPath $codex -PathType Leaf
+        if (-not $NonInteractive -or (Test-Path -LiteralPath (Split-Path -Parent $codex))) {
+            Add-Plan profile '.codex/AGENTS.md' $(if ($exists) { 'replace' } else { 'create' }) `
+                $(if ($exists) { 'sibling' }) $true
+            $files['profile|.codex/AGENTS.md'].optional = -not $NonInteractive
+        }
+        if (-not $NonInteractive) {
+            Add-Plan scheduler 'windows-tasks' sync $null $true
+            $files['scheduler|windows-tasks'].optional = $true
+            Add-Plan profile 'task-credential' store $null $true
+            $files['profile|task-credential'].optional = $true
+        }
+    }
+    @{
+        profile = $Profile
+        roots = @{
+            claude_home = [System.IO.Path]::GetFullPath($ClaudeHome)
+            pipeline_root = [System.IO.Path]::GetFullPath($PipelineRoot)
+            profile = $env:USERPROFILE
+        }
+        files = @($files.Values)
+    } | ConvertTo-Json -Depth 6
 }
 
 # Whether a re-install keeps the deployed cron/registry.yaml. One that still has
@@ -679,6 +843,9 @@ function Get-UpgradeNotes($prev, [string]$tier) {
     return $notes
 }
 
+if ($RestorePreview) { Invoke-RestorePreview; exit 0 }
+if ($DiffJson) { $Diff = $true }
+
 # -Diff describes the deployment you HAVE, so it takes its tier from the
 # manifest instead of prompting for one — and its pipeline root, unless
 # -PipelineRoot names one: a split-root deployment had cron/, wiki/ and bin/
@@ -691,6 +858,7 @@ if ($Diff) {
     }
     if (-not $PSBoundParameters.ContainsKey('PipelineRoot') -and $mfDiff.pipeline_root) {
         $PipelineRoot = [string]$mfDiff.pipeline_root
+        $rootsSplit = ([System.IO.Path]::GetFullPath($ClaudeHome) -ne [System.IO.Path]::GetFullPath($PipelineRoot))
     }
 }
 if (-not $Profile) { $Profile = Ask 'Profile (lite/full)' 'lite' }
@@ -750,7 +918,7 @@ if ($Profile -eq 'full') { Preflight-Full }
 # recommended way to UPDATE the bundle was also the one path that kept no copy
 # of what it replaced.
 if (-not $DryRun) {
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stamp = $script:backupStamp
     foreach ($f in @('CLAUDE.md', 'settings.json')) {
         $dst = Join-Path $ClaudeHome $f
         $src = Join-Path $srcHome $f
@@ -759,6 +927,7 @@ if (-not $DryRun) {
             $b = (Get-Sha256 $src)
             if ($a -ne $b) {
                 Copy-Item $dst "$dst.bak-$stamp" -Force
+                Record-Backup $dst "$dst.bak-$stamp"
                 Good "backed up $f -> $f.bak-$stamp"
             }
         }
@@ -773,10 +942,14 @@ if ((Test-ExistingConfig $ClaudeHome) -and -not $Force) {
         exit 1
     } else {
         if (AskYN 'Back up the existing config before overwriting?' $true) {
-            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            $stamp = $script:backupStamp
             foreach ($f in @('CLAUDE.md', 'settings.json')) {
                 $p = Join-Path $ClaudeHome $f
-                if (Test-Path $p) { Copy-Item $p "$p.bak-$stamp" -Force; Good "backed up $f -> $f.bak-$stamp" }
+                if ((Test-Path $p) -and -not (Test-Path "$p.bak-$stamp")) {
+                    Copy-Item $p "$p.bak-$stamp" -Force
+                    Record-Backup $p "$p.bak-$stamp"
+                    Good "backed up $f -> $f.bak-$stamp"
+                }
             }
         }
         if (-not (AskYN 'Overwrite the existing config now?' $false)) {
@@ -1137,6 +1310,7 @@ if ($DryRun) {
         if (Test-Path $codexDst) {
             $codexBak = "$codexDst.bak-$script:backupStamp"
             Copy-Item $codexDst $codexBak -Force
+            Record-Backup $codexDst $codexBak
             Warn "backed up your ~/.codex/AGENTS.md -> $codexBak (not tracked by the manifest)"
         }
         Copy-Item $codexSrc $codexDst -Force

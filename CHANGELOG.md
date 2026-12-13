@@ -5,6 +5,12 @@ are date-headed and predate the `VERSION` file.
 
 ## [Unreleased]
 
+- Ported from the meta-repo: the publication scan, local checks, push and CI
+  lookup use the same commit, and CI reads workflows from that commit. The
+  nightly push checks that staged renames preserve protected paths. The wiki
+  compiler also keeps denied project subsections out of prompts and enforces
+  the existing page-body limit before including each page.
+
 - Budgeted Telegram and Matrix retries using the sender's dotenv settings.
   Windows task-monitor records distinguish delivery from measurement failures.
 - Made publication previews report failed secret scans. The local CI gate

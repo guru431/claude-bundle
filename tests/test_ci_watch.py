@@ -34,7 +34,7 @@ def _no_run_for_head(monkeypatch, history: int, tok: str | None = "tok") -> list
     clock = [1000.0]
     monkeypatch.setattr(ci_watch.time, "time", lambda: clock[0])
     monkeypatch.setattr(ci_watch.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
-    monkeypatch.setattr(ci_watch, "has_workflows", lambda _r: True)
+    monkeypatch.setattr(ci_watch, "has_workflows", lambda _repo, _sha: True)
     monkeypatch.setattr(ci_watch, "slug", lambda _r: "o/r")
     monkeypatch.setattr(ci_watch, "token", lambda: tok)
     monkeypatch.setattr(ci_watch, "head_sha", lambda _r: "abc12345")
@@ -62,6 +62,24 @@ def test_a_repo_with_history_is_waited_for_to_the_end(monkeypatch):
     clock = _no_run_for_head(monkeypatch, history=5)
     assert ci_watch.main() == 1
     assert clock[0] - 1000.0 >= 900
+
+
+def test_workflows_come_from_the_selected_commit(tmp_path):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c",
+                               "user.email=test@example.com", *args], capture_output=True,
+                              check=True, text=True, timeout=30).stdout.strip()
+
+    git("init", "-q", "--template=")
+    git("commit", "-q", "--allow-empty", "-m", "no workflows")
+    workflow = tmp_path / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("name: CI\n", encoding="utf-8")
+    git("add", ".github")
+    git("commit", "-qm", "add workflow")
+    assert not ci_watch.has_workflows(tmp_path, git("rev-parse", "HEAD~1"))
+    workflow.unlink()
+    assert ci_watch.has_workflows(tmp_path, git("rev-parse", "HEAD"))
 
 
 @pytest.mark.parametrize("repo_state, rc", [("unborn", 0), ("broken", 1)])

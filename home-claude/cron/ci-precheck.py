@@ -509,9 +509,23 @@ def run_checks(repo: Path) -> list[Result]:
     return results
 
 
+def checkout_matches(repo: Path, sha: str) -> bool:
+    """The index and working tree must match the selected commit."""
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain=v1",
+                             "--untracked-files=normal", "--ignore-submodules=none"],
+                            capture_output=True, check=False)
+    if status.returncode == 0 and not status.stdout and git(repo, "rev-parse", "HEAD").strip() == sha:
+        return True
+    print(f"BLOCKED: commit {sha[:12]} does not match the working tree and index "
+          "or Git could not check them. Check out the selected commit and review git status.",
+          file=sys.stderr)
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="the local CI gate before a publication")
     ap.add_argument("repo", nargs="?", default=".", help="path to the repository")
+    ap.add_argument("--sha", help="commit SHA selected for publication")
     ap.add_argument("--fix", action="store_true",
                     help="fix what is mechanical, then stop (rc 2)")
     args = ap.parse_args()
@@ -521,6 +535,8 @@ def main() -> int:
         print(f"ci-precheck: not a git repository: {repo}", file=sys.stderr)
         return 1
 
+    if args.sha and not checkout_matches(repo, args.sha):
+        return 1
     results = run_checks(repo)
     for r in results:
         mark = {"ok": "OK  ", "fail": "FAIL", "skip": "skip"}[r.status]
@@ -531,6 +547,8 @@ def main() -> int:
         else:
             print(f"  [{mark}] {r.name}" + (f" — {r.detail}" if r.detail else ""))
 
+    if args.sha and not checkout_matches(repo, args.sha):
+        return 1
     if not any(r.blocking for r in results):
         return 0
     if not args.fix:

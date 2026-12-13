@@ -126,9 +126,15 @@ def head_sha(repo: Path) -> str | None:
     return done.stdout.strip()
 
 
-def has_workflows(repo: Path) -> bool:
-    wf = repo / ".github" / "workflows"
-    return wf.is_dir() and any(wf.glob("*.y*ml"))
+def has_workflows(repo: Path, sha: str) -> bool:
+    done = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", sha,
+                           "--", ".github/workflows/"], capture_output=True, check=True)
+    for row in done.stdout.split(b"\x00"):
+        metadata, _, path = row.partition(b"\t")
+        name = path.removeprefix(b".github/workflows/")
+        if b" blob " in metadata and b"/" not in name and name.endswith((b".yml", b".yaml")):
+            return True
+    return False
 
 
 def failed_job_logs(slugname: str, run_id: int, tok: str | None) -> list[tuple[str, str]]:
@@ -166,8 +172,22 @@ def main() -> int:
         args.timeout = default_wait()
 
     repo = Path(args.repo).resolve()
-    if not has_workflows(repo):
-        print("  ci-watch: no .github/workflows in the repository — nothing to wait for")
+    try:
+        sha = args.sha or head_sha(repo)
+    except (OSError, RuntimeError) as e:
+        # Not "nothing to wait for": nothing was checked, and 0 reads as green.
+        print(f"  ci-watch: HEAD cannot be read ({e}) — CI not checked", file=sys.stderr)
+        return 1
+    if not sha:
+        print("  ci-watch: no commit yet — nothing to wait for", file=sys.stderr)
+        return 0
+    try:
+        workflows = has_workflows(repo, sha)
+    except (OSError, subprocess.CalledProcessError):
+        print(f"  ci-watch: cannot read .github/workflows for {sha} — CI not checked", file=sys.stderr)
+        return 1
+    if not workflows:
+        print(f"  ci-watch: no .github/workflows in {sha[:8]} — nothing to wait for")
         return 0
     slugname = slug(repo)
     if not slugname:
@@ -176,16 +196,6 @@ def main() -> int:
         return 0
     tok = token()
     poll = poll_seconds(tok)
-
-    try:
-        sha = args.sha or head_sha(repo)
-    except RuntimeError as e:
-        # Not "nothing to wait for": nothing was checked, and 0 reads as green.
-        print(f"  ci-watch: HEAD cannot be read ({e}) — CI not checked", file=sys.stderr)
-        return 1
-    if not sha:
-        print("  ci-watch: no commit yet — nothing to wait for", file=sys.stderr)
-        return 0
     print(f"  ci-watch: waiting for the run of {slugname} @ {sha[:8]} (up to {args.timeout}s)")
     deadline = time.time() + args.timeout
     # No history: wait for a first run only briefly. A run for a fresh push can

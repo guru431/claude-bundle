@@ -57,6 +57,9 @@ fi
 
 cd "$REPO"
 BRANCH="${BRANCH_ARG:-$(git rev-parse --abbrev-ref HEAD)}"
+TARGET_SHA=$(git rev-parse --verify "refs/heads/$BRANCH^{commit}" 2>/dev/null) || {
+  echo "ERROR: local branch '$BRANCH' not found."; exit 2
+}
 
 # --- the github remote must exist ---
 if ! git remote get-url github >/dev/null 2>&1; then
@@ -78,10 +81,12 @@ echo "=== github-push: $(basename "$REPO") [$BRANCH] → $GH_URL ==="
 RANGE=""
 if git fetch github --prune --quiet 2>/dev/null \
    && [ -n "$(git for-each-ref --count=1 --format='%(refname)' refs/remotes/github)" ]; then
-  RANGE="$BRANCH --not --remotes=github"
+  RANGE="$TARGET_SHA --not --remotes=github"
   # RANGE is a rev list and must word-split.
   # shellcheck disable=SC2086
-  N=$(git rev-list --count $RANGE)
+  if ! N=$(git rev-list --count $RANGE); then
+    echo "ERROR: git could not list commits for '$BRANCH' ($TARGET_SHA)."; exit 2
+  fi
 else
   N="(new repo — whole tree)"   # first push — the whole reachable history is published
 fi
@@ -89,7 +94,7 @@ echo "New commits to publish: $N"
 # No new commits on a branch github does not have is a branch being created on
 # published history: nothing to check, and it still has to be pushed.
 if [ -n "$RANGE" ] && [ "$N" = "0" ] \
-   && git rev-parse --verify --quiet "refs/remotes/github/$BRANCH" >/dev/null; then
+   && [ "$(git rev-parse --verify --quiet "refs/remotes/github/$BRANCH^{commit}")" = "$TARGET_SHA" ]; then
   echo "Nothing to publish — github is already up to date."; exit 0
 fi
 
@@ -111,7 +116,7 @@ fi
 # longer carries the name, and the old one is already on github — outside the
 # range. (Scanning whole patches once matched their `-` side and blocked exactly
 # that commit, leaving GITHUB_PUSH_FORCE=1, which disables all four checks.)
-SCAN_RANGE="${RANGE:-$BRANCH}"
+SCAN_RANGE="${RANGE:-$TARGET_SHA}"
 # Unquoted by construction — secret_scan_objects reads paths from the object
 # walk, which git never C-quotes the way `--name-only` quotes a non-ASCII name.
 fail=0
@@ -259,20 +264,15 @@ if [ "${GITHUB_PUSH_NO_CI:-0}" = "1" ]; then
   echo "GITHUB_PUSH_NO_CI=1 — CI gate skipped."
 elif [ -z "${PYTHON_BIN:-}" ]; then
   echo "WARN: no python found — CI gate skipped."
-elif [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BRANCH" ]; then
-  # The gate reads the working tree. With another branch checked out it would
-  # test files this publication does not carry, and cancel it — or pass it — on
-  # their account.
-  echo "CI gate skipped: the working tree is not on '$BRANCH', so the local checks would read other files."
 else
   echo "=== CI gate (local) ==="
   # `|| gate_rc=$?`, not `; gate_rc=$?`: under `set -e` a non-zero gate would
   # end the script before the assignment, and the triage below would never run.
   gate_rc=0
   if [ "${GITHUB_PUSH_CI_FIX:-1}" = "1" ]; then
-    "$PYTHON_BIN" "$SCRIPT_DIR/ci-precheck.py" "$REPO" --fix || gate_rc=$?
+    "$PYTHON_BIN" "$SCRIPT_DIR/ci-precheck.py" "$REPO" --sha "$TARGET_SHA" --fix || gate_rc=$?
   else
-    "$PYTHON_BIN" "$SCRIPT_DIR/ci-precheck.py" "$REPO" || gate_rc=$?
+    "$PYTHON_BIN" "$SCRIPT_DIR/ci-precheck.py" "$REPO" --sha "$TARGET_SHA" || gate_rc=$?
   fi
   case "$gate_rc" in
     0) : ;;
@@ -287,7 +287,7 @@ else
   esac
 fi
 
-git push github "$BRANCH"
+git push github "$TARGET_SHA:refs/heads/$BRANCH"
 echo "OK: $(basename "$REPO") [$BRANCH] published to github."
 
 # --- and make sure CI is actually green ---------------------------------------
@@ -297,10 +297,7 @@ if [ "${GITHUB_PUSH_NO_CI:-0}" = "1" ]; then
   echo "GITHUB_PUSH_NO_CI=1 — the CI result is not checked."
 elif [ -n "${PYTHON_BIN:-}" ]; then
   echo "=== CI result ==="
-  # The published commit by name: ci-watch defaults to HEAD, and for a branch
-  # that is not checked out it waited for a run of another commit, then called
-  # a good publication red.
-  "$PYTHON_BIN" "$SCRIPT_DIR/ci-watch.py" "$REPO" --sha "$(git rev-parse "$BRANCH")" || {
+  "$PYTHON_BIN" "$SCRIPT_DIR/ci-watch.py" "$REPO" --sha "$TARGET_SHA" || {
     echo ""
     echo "The commits are published, but CI is red — see above."
     exit 1

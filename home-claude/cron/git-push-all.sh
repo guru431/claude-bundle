@@ -190,7 +190,7 @@ $staged
 
 guard_protected_deletions() {
     local label="$1"
-    local deleted
+    local deleted deleted_after
     # No lib → no secret_scan_git_paths, the pipeline above produces nothing,
     # `deleted` comes back empty and the guard waves the deletion through. Fail
     # CLOSED like every other guard in this file instead of being the one that
@@ -205,7 +205,7 @@ guard_protected_deletions() {
     # a FINDINGS.md would ride into the auto-commit. git's and grep's codes are
     # read separately for that reason.
     local listed rc=0
-    if ! listed=$(secret_scan_git_paths diff --cached --name-only --diff-filter=D 2>/dev/null); then
+    if ! listed=$(secret_scan_git_paths diff --cached --no-renames --name-only --diff-filter=D 2>/dev/null); then
         echo "[$label] the staged deletions could not be listed (git failed) — repo FAILED, nothing committed (fail closed)" >> "$LOG_FILE"
         return 1
     fi
@@ -218,8 +218,21 @@ guard_protected_deletions() {
     echo "[$label] PROTECTED deletion blocked from auto-commit:" >> "$LOG_FILE"
     echo "$deleted" | sed 's/^/    /' >> "$LOG_FILE"
     while IFS= read -r p; do
-        [ -n "$p" ] && git reset -q HEAD -- ":(literal)$p" >> "$LOG_FILE" 2>&1
+        if ! git reset -q HEAD -- ":(literal)$p" >> "$LOG_FILE" 2>&1; then
+            echo "[$label] could not unstage the deletion of '$p' — repo FAILED" >> "$LOG_FILE"
+            return 1
+        fi
     done <<< "$deleted"
+    if ! listed=$(secret_scan_git_paths diff --cached --no-renames --name-only --diff-filter=D 2>/dev/null); then
+        echo "[$label] the staged deletions could not be rechecked — repo FAILED" >> "$LOG_FILE"
+        return 1
+    fi
+    rc=0
+    deleted_after=$(printf '%s\n' "$listed" | grep -aE "$PROTECTED_RE") || rc=$?
+    if [ "$rc" -gt 1 ] || [ -n "$deleted_after" ]; then
+        echo "[$label] staged deletions of protected paths could not be cleared — repo FAILED" >> "$LOG_FILE"
+        return 1
+    fi
     if [ -f "$BUNDLE_ROOT/cron/telegram-send.sh" ]; then
         "$BASH_BIN" "$BUNDLE_ROOT/cron/telegram-send.sh" "git-push-all: blocked auto-delete of protected file(s) in [$label]:
 $deleted

@@ -561,17 +561,16 @@ def test_github_push_blocks_dotenv_in_a_non_ascii_directory(published: Repo):
 
 @integration
 def test_github_push_checks_ci_for_the_branch_it_published(published: Repo, tmp_path: Path):
-    """`github-push.sh project side` from a tree on main. ci-watch defaulted to
-    HEAD and waited for a run of main's commit that never came — a red result
-    after a good push — and the local gate tested main's files for side."""
+    """The scan, both gates and the push share one snapshot even if a ref moves."""
+    base = published.head()
     assert published.git("checkout", "-q", "-b", "side").returncode == 0
     published.write("side.txt", "side\n")
     published.plant("side")
     side = published.head()
-    assert published.git("checkout", "-q", "main").returncode == 0
     calls = tmp_path / "python-calls.log"
     stub = tmp_path / "python-stub"
-    stub.write_text(f'#!/bin/sh\n[ "$1" = "-c" ] && exit 0\necho "$*" >> "{calls.as_posix()}"\n',
+    stub.write_text(f'#!/bin/sh\n[ "$1" = "-c" ] && exit 0\necho "$*" >> "{calls.as_posix()}"\n'
+                    f'case "$1" in */ci-precheck.py) git update-ref refs/heads/side {base} ;; esac\n',
                     encoding="utf-8", newline="\n")
     stub.chmod(0o755)
     env = {**published.env, "PYTHON_EXE": stub.as_posix(),
@@ -581,8 +580,11 @@ def test_github_push_checks_ci_for_the_branch_it_published(published: Repo, tmp_
     out = _out(cp)
     assert cp.returncode == 0, out
     logged = calls.read_text(encoding="utf-8")
-    assert f"--sha {side}" in logged, logged
-    assert "ci-precheck.py" not in logged and "CI gate skipped" in out, out
+    assert len(logged.splitlines()) == 2, logged
+    assert all(f"--sha {side}" in call for call in logged.splitlines()), logged
+    assert "ci-precheck.py" in logged and "ci-watch.py" in logged, logged
+    remote = published.git("ls-remote", "github", "refs/heads/side")
+    assert remote.returncode == 0 and remote.stdout.decode().split()[0] == side
 
 
 @integration

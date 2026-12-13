@@ -383,6 +383,26 @@ def test_a_clean_repo_exits_0(repo: Path, monkeypatch, fewer_spawns):
     assert gate.main() == 0
 
 
+def test_publication_gate_checks_checkout_before_and_after_checks(repo: Path, monkeypatch):
+    path = add(repo, "ok.py", b"value = 1\n")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.com", "commit", "-qm", "initial"], check=True)
+    sha = gate.git(repo, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr(sys, "argv", ["ci-precheck.py", str(repo), "--sha", sha])
+    calls = []
+
+    def run_checks(selected_repo):
+        calls.append(selected_repo)
+        path.write_text("value = 3\n", encoding="utf-8")
+        return []
+
+    monkeypatch.setattr(gate, "run_checks", run_checks)
+    path.write_text("value = 2\n", encoding="utf-8")
+    assert gate.main() == 1 and not calls
+    path.write_bytes(b"value = 1\n")
+    assert gate.main() == 1 and calls == [repo]
+
+
 def test_a_check_that_cannot_run_is_a_skip_not_a_traceback(repo: Path, monkeypatch,
                                                            fewer_spawns, capsys):
     """The header's contract. An interpreter that will not start raised out of

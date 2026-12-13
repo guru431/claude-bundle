@@ -1767,7 +1767,7 @@ def test_compile_shows_the_pages_the_data_links_to_without_frontmatter(bundle: P
     wcs = _load_wiki_script(bundle, monkeypatch, "wcs_context", "wiki-compile-sessions.py")
     proj = bundle / "wiki" / "projects" / "myproject"
     proj.mkdir(parents=True, exist_ok=True)
-    filler = "lorem ipsum " * 1800            # ~22 KB: two bodies pass the 40 KB cap
+    filler = "lorem ipsum " * 1600            # about 19 KB: two bodies fit the 40 KB cap
     for i, name in enumerate(["linked-old", "fresh-a", "fresh-b"]):
         page = proj / f"{name}.md"
         page.write_text(f"---\nsources:\n  - path: daily/2020-01-0{i + 1}.md\n"
@@ -1784,8 +1784,26 @@ def test_compile_shows_the_pages_the_data_links_to_without_frontmatter(bundle: P
     wcs.compile_project_data("myproject", "The fix touched [[linked-old]] again.",
                              wcs.get_existing_project_pages("myproject"))
     assert "BODY-OF-linked-old" in sent[0], "the cap cut the page the data links to"
+    assert "BODY-OF-fresh-b" in sent[0] and "BODY-OF-fresh-a" not in sent[0]
     assert "daily/2020-01-0" not in sent[0] and "updated: 2020-01-0" not in sent[0], \
         "page frontmatter was sent to the provider"
+
+
+def test_compile_excludes_denied_project_subsections_from_older_dailies(bundle: Path, monkeypatch):
+    pytest.importorskip("yaml")
+    (bundle / "bundle.local.yaml").write_text("skip_projects:\n  - restricted\n", encoding="utf-8")
+    wcs = _load_wiki_script(bundle, monkeypatch, "wcs_private_h3", "wiki-compile-sessions.py")
+    daily = (
+        "## allowed\nfirst public note\n```\n### restricted\n```\n"
+        "### [[Project: restricted]]\nwithheld note\n### Details\nmore withheld\n"
+        "### Project: allowed\nsecond public note\n"
+        "### restricted\nanother withheld note\n## other\nthird public note\n"
+    )
+    units = wcs.daily_units("2026-01-01", daily, set())
+    assert "```\n### restricted\n```" in units["allowed"].data
+    assert "second public note" in units["allowed"].data
+    assert "third public note" in units["other"].data
+    assert "withheld" not in units["allowed"].data
 
 
 def test_a_link_to_a_same_named_page_of_another_project_is_a_backlink(bundle: Path,

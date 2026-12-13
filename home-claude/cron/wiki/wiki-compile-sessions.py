@@ -58,6 +58,10 @@ from utils import (  # noqa: E402
     is_dry_run,
     mark_phase_success,
     write_page,
+    ALLOW_PROJECTS,
+    KNOWN_PROJECTS,
+    SESSION_PROJECTS,
+    SKIP_JSONL_PROJECTS,
     WIKI_NON_PAGES,
     BUNDLE_ROOT,
     WIKI_ROOT,
@@ -242,6 +246,9 @@ def parse_daily_sections(text: str) -> list[tuple[str, str]]:
     sections: list[tuple[str, str]] = []
     current_project = None
     current_lines: list[str] = []
+    project_names = {normalize_project_name(name) for name in
+                     (*KNOWN_PROJECTS, *SESSION_PROJECTS, *ALLOW_PROJECTS, *SKIP_JSONL_PROJECTS)}
+    private_subsection = False
 
     for line, in_code in iter_md_lines(text):
         if line.startswith("## ") and not in_code:
@@ -249,7 +256,17 @@ def parse_daily_sections(text: str) -> list[tuple[str, str]]:
                 sections.append((current_project, "\n".join(current_lines)))
             current_project = line[3:].strip()
             current_lines = []
-        elif current_project is not None:
+            private_subsection = False
+            continue
+        if line.startswith("### ") and not in_code:
+            # Older flush runs demoted denied project headings to H3 inside an
+            # allowed section. Treat those fragments as separate for privacy.
+            label = line[4:].strip("[] ").replace(r"\_", "_")
+            explicit = re.match(r"(?i)^project\s*:\s*\S", label)
+            name = normalize_project_name(re.sub(r"(?i)^project\s*:\s*", "", label).strip("[] "))
+            if explicit or name in project_names:
+                private_subsection = not project_allowed(name)
+        if current_project is not None and not private_subsection:
             current_lines.append(line)
 
     if current_project and current_lines:
@@ -365,11 +382,11 @@ def compile_project_data(project: str, data: str,
                       for link in extract_wikilinks(part)}
             # sorted() is stable: within each group the mtime order is kept.
             for name in sorted(existing_pages, key=lambda n: n not in linked):
-                bodies += f"\n### {name}\n{existing_pages[name]}\n"
-                if len(bodies) > MAX_CONTENT_CHARS:
-                    bodies += "\n(remaining pages omitted due to size)\n"
+                block = f"\n### {name}\n{existing_pages[name]}\n"
+                if len(bodies) + len(block) > MAX_CONTENT_CHARS:
                     withheld = True
                     break
+                bodies += block
         return names, bodies, withheld
 
     # Split data into parts on blank-line (block) boundaries.

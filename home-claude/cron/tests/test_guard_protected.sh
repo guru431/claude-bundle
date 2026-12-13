@@ -58,6 +58,12 @@ git add --all
 guard_protected_deletions "testrepo2"
 git diff --cached --name-only | grep -q '^a\.txt$' || fail "a.txt unexpectedly unstaged"
 
+# --- Case: rename detection must not hide a protected path's removal ---
+echo policy > AGENTS.md; git add AGENTS.md; git commit -qm add-rule
+git mv AGENTS.md moved.md || fail "could not stage a rename"
+guard_protected_deletions "testrepo2" || fail "rename guard failed to unstage the protected path"
+git ls-files --error-unmatch AGENTS.md >/dev/null || fail "protected path missing from the index"
+
 # --- Case: without the scan library the guard fails closed instead of letting
 # the deletion through (no secret_scan_git_paths → an empty deletion list) ---
 echo x > FINDINGS.md; git add -A; git commit -qm findings

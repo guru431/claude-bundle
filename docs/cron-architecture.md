@@ -476,16 +476,16 @@ radius: a page path that escapes `projects/` is rejected outright, a non-blind
 rewrite that loses wikilinks or half the body falls back to appending, and
 `wiki-lint.py` reads the result afterwards.
 
-### Keeping everything on this machine
+### Running LLM inference on this machine
 
-Every "sends data off-box" row above is really "sends data to whatever
-`WIKI_LLM_PROVIDER` names". Point it at `local` (any OpenAI-compatible
-server you run — Ollama, llama.cpp, LM Studio, vLLM) and none of them
-leave the box, at no token cost.
+Set `WIKI_LLM_PROVIDER=local` and use an OpenAI-compatible server on
+`localhost` (Ollama, llama.cpp, LM Studio, vLLM). Leave
+`LOCAL_LLM_ALLOWED_HOSTS` empty to keep the endpoint restricted to loopback.
 
-Then set **`WIKI_ALLOW_OFFBOX=0`**, which is the switch that actually
-enforces it: every provider declared `offbox: True` is refused on every
-call, so a misconfiguration cannot quietly route around your choice.
+Set **`WIKI_ALLOW_OFFBOX=0`** to block each API provider marked `offbox: True`
+in the registry, including the first call in the chain. An explicit
+`WIKI_LLM_PROVIDER=claude` still launches the Claude CLI, which can send
+prompts over the network. Alerts and Git pushes have their own settings.
 `WIKI_OFFBOX_FALLBACK=0` is a narrower, older flag, now deprecated — it
 only stops the chain stepping to its next provider, and it never gated the
 first one. Since a provider name pins that provider, it says the same as

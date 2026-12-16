@@ -2441,12 +2441,9 @@ if not OFFBOX_FALLBACK:
         f"WIKI_LLM_PROVIDER={DEFAULT_CHAIN[0]} (one provider, no fallback) — set "
         f"that and delete this line"))
 
-# WIKI_ALLOW_OFFBOX=0 — the real thing people believed they were buying above:
-# a gate applied to EVERY call, refusing any provider whose registry row says
-# `offbox: True`, first step included. With it, "fully local" is one variable
-# rather than "set WIKI_LLM_PROVIDER=local and trust that the chain never
-# fires". Enforced in _llm_openai_compat, on the same path and with the same
-# shape of message as the local-only endpoint check next to it.
+# WIKI_ALLOW_OFFBOX=0 blocks API providers marked offbox in the registry,
+# including the first step of the chain. _llm_openai_compat enforces this gate.
+# An explicit Claude CLI selection is handled separately by _llm_call_unlocked.
 ALLOW_OFFBOX = _env_bool("WIKI_ALLOW_OFFBOX", True, on_invalid=False)
 
 # How long to pause between consecutive provider calls in a batch phase. It was
@@ -4522,15 +4519,15 @@ def llm_call(prompt: str, timeout: int = 600, model: str | None = None) -> str |
     the pipeline dark for a whole night whenever both the primary and its one
     backup are down at the same time, which has happened.
 
-    Two switches govern what may leave the machine, and they are not the same:
+    Two flags govern API provider routing.
 
       WIKI_OFFBOX_FALLBACK=0  stops the chain STEPPING from a failed provider to
                               the next one. The first provider still runs, and
                               on the shipped default that first provider is
                               DeepSeek — off-box. It is not a DLP switch.
       WIKI_ALLOW_OFFBOX=0     refuses EVERY provider whose registry row says
-                              `offbox: True`, first call included. That is the
-                              switch for "nothing leaves this machine".
+                              `offbox: True`, first call included. An explicit
+                              Claude CLI selection still runs the CLI.
     """
     return llm_call_ex(prompt, timeout, model).text
 
@@ -4618,16 +4615,11 @@ def _llm_openai_compat(provider: str, prompt: str, timeout: int = 600,
     key, base_url, configured_model = _provider_cfg(provider)
     model = model or configured_model
 
-    # The global off-box gate (WIKI_ALLOW_OFFBOX=0) goes FIRST — before the key,
-    # the model and the endpoint. The comment above it always claimed as much
-    # while the code checked the key first, so a run with no key AND the gate
-    # closed logged "DEEPSEEK_KEY not set" and never mentioned the refusal that
-    # actually applied. That is a confusing message about the one setting the
-    # user most needs to be sure of.
+    # Report the off-box refusal before key, model, or endpoint validation.
     if not ALLOW_OFFBOX and cfg.get("offbox", True):
-        print(f"  {label} REFUSED: WIKI_ALLOW_OFFBOX=0 forbids any provider that "
-              f"leaves this machine — nothing was sent. Use WIKI_LLM_PROVIDER=local "
-              f"with a server of your own, or unset WIKI_ALLOW_OFFBOX.",
+        print(f"  {label} REFUSED: WIKI_ALLOW_OFFBOX=0 blocks off-box API providers "
+              f"in the registry. Nothing was sent. Use WIKI_LLM_PROVIDER=local "
+              f"with a server on localhost, or unset WIKI_ALLOW_OFFBOX.",
               file=sys.stderr)
         return LLMResult(None, "config", "WIKI_ALLOW_OFFBOX=0")
 

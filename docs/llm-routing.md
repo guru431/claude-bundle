@@ -195,11 +195,10 @@ nothing else about the machine is in the id.
 
 ### Local-only runs
 
-`WIKI_LLM_PROVIDER=local` points the pipeline at any OpenAI-compatible
-server on your own machine (Ollama, llama.cpp, LM Studio, vLLM), so
-transcripts never leave the box.
-
-Two separate mechanisms, worth not confusing:
+For local inference, set `WIKI_LLM_PROVIDER=local`, point
+`LOCAL_LLM_BASE_URL` at an OpenAI-compatible server on `localhost`
+(Ollama, llama.cpp, LM Studio, vLLM), set `LOCAL_LLM_MODEL`, and leave
+`LOCAL_LLM_ALLOWED_HOSTS` empty.
 
 - **`local` verifies its own endpoint.** The row is declared `offbox:
   False`, and that promise is checked rather than assumed: the host in
@@ -231,14 +230,13 @@ Two separate mechanisms, worth not confusing:
   means exactly `WIKI_LLM_PROVIDER=deepseek`; prefer the latter. An explicit
   `local` never falls back to anything in the first place — it is that
   provider alone, or `None`.
-- **`WIKI_ALLOW_OFFBOX=0` is the DLP switch.** It refuses every provider
-  whose registry row says `offbox: True`, on every call including the
-  first, with the same "nothing was sent" refusal the local-only endpoint
-  check uses. That makes "fully local" one variable instead of
-  `WIKI_LLM_PROVIDER=local` plus a belief about when the chain fires.
-  Pair it with a local server; with none configured the LLM phases no-op
-  rather than quietly reaching out. `bundle-status.py` prints the flag,
-  and so does the `[llm] provider=…` line of every run.
+- **`WIKI_ALLOW_OFFBOX=0` blocks off-box API providers.** It refuses each
+  registry entry marked `offbox: True`, including the first call in the chain.
+  An explicit `WIKI_LLM_PROVIDER=claude` still launches the Claude CLI, which
+  can send prompts over the network. The `local` provider still honors
+  `LOCAL_LLM_ALLOWED_HOSTS`. Alerts and Git pushes have their own settings.
+  `bundle-status.py` reports the flag, and the `[llm] provider=…` line reports
+  it for registry providers.
 
 The active policy and the resolved base URL are printed once per run in
 the `[llm] provider=…` line. `bundle-status.py` and every `--dry-run` go

@@ -29,7 +29,7 @@ agent instructions.
 | Prerequisite | Required? | Notes |
 |---|---|---|
 | Python 3.10+, Git for Windows | **yes** | the pipeline and the syncer are Python + Bash |
-| An LLM backend | **yes** — but a key is not the only option | a **key** for DeepSeek or OpenCode Go; **or** `WIKI_LLM_PROVIDER=local` against your own OpenAI-compatible server (Ollama, llama.cpp, LM Studio, vLLM) — no key, no cost, and nothing leaves the machine; **or** `WIKI_LLM_PROVIDER=claude`, which shells out to the `claude` CLI you already signed in to in step 1 — no key, but it spends your Claude subscription |
+| An LLM backend | **yes** — but a key is not the only option | a **key** for DeepSeek or OpenCode Go; **or** `WIKI_LLM_PROVIDER=local` against an OpenAI-compatible server on `localhost` (Ollama, llama.cpp, LM Studio, vLLM); **or** `WIKI_LLM_PROVIDER=claude`, which shells out to the `claude` CLI you already signed in to in step 1 — no key, but it spends your Claude subscription |
 | Windows password (DPAPI, step 10) | only for Password-mode tasks | to skip it, switch tasks to `logon_type: interactive` (they then run only while you're logged in) or, on a local install, `logon_type: s4u` (still before logon, no stored password — but no network credentials: no share paths, no Git Credential Manager push, no authenticating proxy) |
 | Telegram bot + chat_id | **no** | alerts only; without it failures just land in `cron/logs/` |
 | `claude-switch.ps1`, Codex `AGENTS.md` mirror | **no** | optional companions (steps 15–16) |
@@ -239,12 +239,11 @@ Edit to your preference (or remove the key for English default).
   DENIES every project, by design), and `markdown-it-py` (only for
   `bin/md2pdf.py`, which the opt-in md2pdf hook and task use)
 - An LLM backend (see [`docs/llm-routing.md`](docs/llm-routing.md)) — one of:
-  - **`WIKI_LLM_PROVIDER=local`** — nothing leaves the machine. Point
-    `LOCAL_LLM_BASE_URL` at any OpenAI-compatible server on loopback (Ollama,
-    llama.cpp, vLLM, LM Studio). The endpoint is verified to be local, so a
-    mistyped URL is refused rather than sent to. Belt and braces:
-    `WIKI_ALLOW_OFFBOX=0` refuses every off-box provider regardless of which
-    one is selected
+  - **`WIKI_LLM_PROVIDER=local`** runs inference on this machine when
+    `LOCAL_LLM_BASE_URL` points to an OpenAI-compatible server on `localhost`
+    (Ollama, llama.cpp, vLLM, LM Studio). Set `LOCAL_LLM_MODEL` and leave
+    `LOCAL_LLM_ALLOWED_HOSTS` empty to restrict the endpoint to loopback.
+    `WIKI_ALLOW_OFFBOX=0` blocks off-box providers in the API registry.
   - **DeepSeek** PAYG account (https://platform.deepseek.com) — cheapest reliable option
   - **OpenCode Go** subscription (https://opencode.ai) — flat-rate bundle of ~12 models
   - **`WIKI_LLM_PROVIDER=claude`** — no key needed; it calls the `claude`
@@ -700,8 +699,8 @@ python ~/.claude/cron/wiki/wiki-compile-sessions.py --replay 2026-09-03
 python ~/.claude/cron/wiki/wiki-compile-sessions.py --replay 2026-09-03#myapp
 ```
 
-**"How do I stop sending anything off this machine?"** Two lines in
-`~/.claude/.env`:
+**"How do I run inference on this machine?"** Set these values in
+`~/.claude/.env`.
 
 ```
 WIKI_LLM_PROVIDER=local
@@ -710,15 +709,14 @@ LOCAL_LLM_MODEL=<whatever your server serves>
 WIKI_ALLOW_OFFBOX=0
 ```
 
-The last line is the belt to the first one's braces: it refuses every provider
-whose registry row says `offbox: true`, whichever one is selected. And a
-`local` provider whose URL is not actually loopback is refused too — the
-endpoint is verified, not assumed, so a copied config cannot quietly turn
-"local" into "somebody else's server". `localhost` counts only when it
-resolves to loopback and nothing else; proxy variables are ignored for this
-provider and a redirect is refused, since either would carry the transcript to
-a host the URL never named. A trusted server on your LAN is allowed by naming
-its host or IP address in `LOCAL_LLM_ALLOWED_HOSTS`.
+Leave `LOCAL_LLM_ALLOWED_HOSTS` empty to require loopback. The bundle checks
+that `localhost` resolves exclusively to loopback addresses, bypasses proxies,
+and refuses redirects. If you intend to use an inference server on your LAN,
+name its host or IP address in `LOCAL_LLM_ALLOWED_HOSTS`.
+
+`WIKI_ALLOW_OFFBOX=0` blocks off-box providers in the API registry. An explicit
+`WIKI_LLM_PROVIDER=claude` still launches the Claude CLI, which can send prompts
+over the network. Alerts and Git pushes have their own settings.
 
 **"How do I search what it has learned?"** `/wiki <words>` in a Claude Code
 session, or `python ~/.claude/cron/wiki/wiki-grep.py <words>` directly. Local

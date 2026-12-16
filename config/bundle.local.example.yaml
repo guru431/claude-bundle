@@ -173,6 +173,7 @@ dry_run_until:
 #
 # Plans are also the single richest thing on disk: whole strategies, client
 # names, architecture decisions. Turn this on only if you're comfortable with
-# all of that leaving the machine — or set WIKI_LLM_PROVIDER=local first, which
-# keeps it on your own hardware (see docs/llm-routing.md).
+# all of that being sent to your configured backend. For processing on this
+# machine, select WIKI_LLM_PROVIDER=local and use a server on localhost
+# (see docs/llm-routing.md).
 collect_plans: false

@@ -30,10 +30,11 @@ before they are written to `.pending/` or a compaction handoff, quarantined to
 `cron/logs/rejected/`, appended to `FINDINGS.md`, appended to `USER.md`, or sent
 to a provider.
 
-**What is NOT masked, and never claimed to be:** hostnames, file paths,
-usernames, IP addresses, business content. If those must not leave the machine,
-the switch is `WIKI_ALLOW_OFFBOX=0` (nothing leaves) or `allow_projects:` (only
-these projects are read) — not a redactor.
+Masking leaves hostnames, file paths, usernames, IP addresses, and business
+content intact. Use `allow_projects:` to limit which projects are read.
+For on-machine inference, select `WIKI_LLM_PROVIDER=local` and a server on
+`localhost`. `WIKI_ALLOW_OFFBOX=0` blocks off-box API providers in the registry.
+An explicit Claude CLI selection still runs the CLI.
 
 ---
 
@@ -171,9 +172,9 @@ previously had three retry policies against one paragraph of documentation.
 
 A configuration nobody can parse denies rather than proceeds: a broken
 `bundle.local.yaml` denies every project, an unknown `WIKI_LLM_PROVIDER` refuses
-every call, an unparseable `WIKI_ALLOW_OFFBOX` means "off-box refused", a missing
-`secret-scan.sh` blocks the commit and the push — in every git hook, `pre-commit`
-included, and in both push scripts — and a `.sanitize-patterns` line that grep
+every call, an unparseable `WIKI_ALLOW_OFFBOX` blocks off-box API providers in
+the registry, and a missing `secret-scan.sh` blocks the commit and the push in
+every git hook and both push scripts. A `.sanitize-patterns` line that grep
 cannot compile blocks them too, instead of switching the denylist off.
 
 A nonempty project allowlist containing only ambiguous labels that normalize

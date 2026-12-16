@@ -5,6 +5,10 @@ are date-headed and predate the `VERSION` file.
 
 ## [Unreleased]
 
+- Clarified that `WIKI_ALLOW_OFFBOX=0` blocks off-box API providers in the
+  registry and that an explicit Claude CLI selection still runs the CLI.
+  Documented the loopback setup for local inference.
+
 - Ported from the meta-repo: the publication scan, local checks, push and CI
   lookup use the same commit, and CI reads workflows from that commit. The
   nightly push checks that staged renames preserve protected paths. The wiki

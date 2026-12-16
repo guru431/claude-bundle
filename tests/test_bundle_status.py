@@ -39,6 +39,19 @@ def _status(bundle: Path, *args: str) -> subprocess.CompletedProcess:
                           errors="replace", env=os.environ.copy(), timeout=60)
 
 
+def test_offbox_status_explains_the_claude_cli_exception(tmp_path: Path, monkeypatch):
+    bundle = _bundle(tmp_path)
+    monkeypatch.setenv("WIKI_ALLOW_OFFBOX", "0")
+    monkeypatch.setenv("WIKI_LLM_PROVIDER", "claude")
+
+    r = _status(bundle)
+
+    assert r.returncode == 0, r.stderr
+    gate = next(line for line in r.stdout.splitlines() if "WIKI_ALLOW_OFFBOX=0" in line)
+    assert "blocks off-box API providers" in gate
+    assert "Claude CLI follows its own configuration" in gate
+
+
 def test_a_corrupt_state_file_is_reported_not_quarantined(tmp_path: Path):
     bundle = _bundle(tmp_path)
     (bundle / "wiki" / ".processed.json").write_text("{not json", encoding="utf-8")

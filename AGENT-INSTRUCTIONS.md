@@ -181,13 +181,13 @@ an air-gapped machine. It was previously documented only in
 For options 2–3, get the key from the user and write it into
 `~/.claude/.env`. Options 1 and 4 need no key:
 - Local: `WIKI_LLM_PROVIDER=local`, plus `LOCAL_LLM_BASE_URL=http://localhost:11434/v1`
-  and `LOCAL_LLM_MODEL=<the model your server serves>`. Add
-  `WIKI_ALLOW_OFFBOX=0` as well and every off-box provider is refused
-  regardless of what else is configured.
+  and `LOCAL_LLM_MODEL=<the model your server serves>`. Leave
+  `LOCAL_LLM_ALLOWED_HOSTS` empty for loopback only. Add `WIKI_ALLOW_OFFBOX=0`
+  to block off-box providers in the API registry.
 - DeepSeek: `DEEPSEEK_KEY=sk-...`
 - OpenCode Go: `OPENCODE_GO_API_KEY=sk-...`
 - Claude opt-in: `WIKI_LLM_PROVIDER=claude` — no key; calls the `claude`
-  CLI already authenticated in Tier 1
+  CLI already authenticated in Tier 1, even with `WIKI_ALLOW_OFFBOX=0`.
 
 Also ask about Telegram (optional):
 > Do you want Telegram alerts on cron failures? If yes — paste your

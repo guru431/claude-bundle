@@ -262,8 +262,8 @@ def main() -> int:
         (ok if manifest.is_file() else na)(
             f"manifest (bundle.local.yaml): {'present' if manifest.is_file() else 'absent (using template defaults)'}")
     if not ALLOW_OFFBOX:
-        ok("WIKI_ALLOW_OFFBOX=0 — every off-box provider is refused; only a "
-           "local server can answer")
+        ok("WIKI_ALLOW_OFFBOX=0 blocks off-box API providers in the registry. "
+           "The Claude CLI follows its own configuration.")
     print(f"  policy: {policy_summary()}")
     # The EFFECTIVE configuration, with the source of every value. Six separate
     # defects had one cause — a value misread with no visible diagnostic — and

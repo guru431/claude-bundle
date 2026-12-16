@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="478" height="22" viewBox="0 0 478 22">
+  <title>Lite and Full · Windows, macOS and Linux · Markdown wiki · MIT license</title>
+  <g fill="#354553">
+    <rect width="114" height="22" rx="4"/>
+    <rect x="120" width="166" height="22" rx="4"/>
+    <rect x="292" width="108" height="22" rx="4"/>
+    <rect x="406" width="72" height="22" rx="4"/>
+  </g>
+  <path fill="#b14b27" d="M50 0h60q4 0 4 4v14q0 4-4 4H50z"/>
+  <path fill="#007668" d="M326 0h70q4 0 4 4v14q0 4-4 4h-70z"/>
+  <path fill="#5265a2" d="M448 0h26q4 0 4 4v14q0 4-4 4h-26z"/>
+  <g font-family="Verdana, 'DejaVu Sans', sans-serif" font-size="11" text-anchor="middle" fill="#fff">
+    <text x="25" y="15">profiles</text>
+    <text x="82" y="15">Lite · Full</text>
+    <text x="203" y="15">Windows · macOS · Linux</text>
+    <text x="309" y="15">wiki</text>
+    <text x="363" y="15">Markdown</text>
+    <text x="427" y="15">license</text>
+    <text x="463" y="15">MIT</text>
+  </g>
+</svg>

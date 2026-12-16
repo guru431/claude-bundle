@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 88 88">
+  <title>claude-bundle</title>
+  <rect x="1" y="1" width="86" height="86" rx="21" fill="#132331" stroke="#385062" stroke-width="2"/>
+  <g fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m18 50 26 14 26-14" stroke="#79dfc4"/>
+    <path d="m18 60 26 14 26-14" stroke="#ff966f"/>
+  </g>
+  <path d="M16 35Q13 33 16 31L42 16Q44 15 46 16L72 31Q75 33 72 35L46 50Q44 51 42 50Z" fill="#fff3e4"/>
+  <path d="m32 30 7 4-7 4m13 0h9" fill="none" stroke="#132331" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

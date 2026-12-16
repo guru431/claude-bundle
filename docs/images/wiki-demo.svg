@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="560" viewBox="0 0 1120 560">
+  <title>claude-bundle · Offline wiki demo</title>
+  <desc>The compile and index steps both exit successfully. The resulting Markdown page explains why the nightly export produced an empty file and how the fix was verified.</desc>
+  <rect x="1" y="1" width="1118" height="558" rx="18" fill="#101d29" stroke="#344b5c" stroke-width="2"/>
+  <g font-family="Consolas, 'Liberation Mono', monospace" font-size="24">
+    <text x="38" y="52" fill="#f3f6fa"><tspan fill="#ff966f" font-weight="bold">$</tspan> python home-claude/cron/wiki/wiki-pipeline.py --demo</text>
+    <g fill="#b9cddd" font-size="21">
+      <text x="38" y="92"><tspan fill="#79dfc4">[compile]</tspan> wiki-compile-sessions.py -&gt; exit 0</text>
+      <text x="38" y="123"><tspan fill="#79dfc4">[index]</tspan> wiki-build-index.py -&gt; exit 0</text>
+    </g>
+    <circle cx="942" cy="44" r="6" fill="#79dfc4"/>
+    <text x="962" y="51" fill="#79dfc4" font-size="19">mock</text>
+    <text x="1018" y="51" fill="#b9cddd" font-size="19">/ demo</text>
+  </g>
+  <rect x="22" y="152" width="1076" height="386" rx="12" fill="#192b3a"/>
+  <g fill="none" stroke="#aac4d7" stroke-width="2" stroke-linejoin="round">
+    <path d="M48 174h12l6 6v16H48z M59 174v7h7M52 186h10m-10 5h7"/>
+    <path d="M22 215h1076" stroke="#304759"/>
+  </g>
+  <text x="80" y="192" fill="#b9cddd" font-family="Consolas, 'Liberation Mono', monospace" font-size="20">wiki/projects/demo/incident-empty-export-2026-03-14.md</text>
+  <g font-family="'Segoe UI', Arial, 'Liberation Sans', sans-serif" font-size="22" fill="#e1eaf2">
+    <text x="46" y="265" font-weight="700" font-size="34" fill="#ffffff">Empty nightly export</text>
+    <g font-weight="700">
+      <text x="46" y="310" fill="#ffad8b">Symptom</text>
+      <text x="46" y="380" fill="#ffda91">Cause</text>
+      <text x="46" y="479" fill="#79dfc4">Fix</text>
+    </g>
+    <text x="186" y="310">The nightly export produced a zero-byte file in roughly one run out of five, and the</text>
+    <text x="186" y="339">downstream integrity check passed anyway.</text>
+    <text x="186" y="380">The writer opened the destination on a network share BEFORE checking the share</text>
+    <text x="186" y="409">was mounted. On a slow mount the open created an empty file, and the integrity</text>
+    <text x="186" y="438">check compared that file against itself.</text>
+    <text x="186" y="479">The mount check moved above the open, and the exporter now writes a <tspan fill="#79dfc4" font-family="Consolas, 'Liberation Mono', monospace">.part</tspan> file that is</text>
+    <text x="186" y="508">renamed only after the row count matches. Verified across twenty consecutive runs.</text>
+  </g>
+</svg>

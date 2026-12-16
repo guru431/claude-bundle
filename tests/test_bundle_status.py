@@ -20,13 +20,15 @@ from pathlib import Path
 
 import pytest
 
+from conftest import copy_cron_tree
+
 ROOT = Path(__file__).resolve().parent.parent
 HOME_SRC = ROOT / "home-claude"
 CRON_SRC = HOME_SRC / "cron"
 
 
 def _bundle(tmp_path: Path) -> Path:
-    shutil.copytree(CRON_SRC, tmp_path / "bundle" / "cron")
+    copy_cron_tree(tmp_path / "bundle")
     (tmp_path / "bundle" / "wiki").mkdir()
     return tmp_path / "bundle"
 
@@ -112,7 +114,8 @@ def test_the_doctor_with_nothing_to_check(tmp_path: Path):
 def _deployed_example(tmp_path: Path) -> tuple[Path, Path]:
     """A full-tier layout with settings.example-with-hooks.json merged as documented."""
     home = tmp_path / "claude-home"
-    for part in ("hooks", "cron", "bin"):
+    copy_cron_tree(home)
+    for part in ("hooks", "bin"):
         shutil.copytree(HOME_SRC / part, home / part)
     text = (HOME_SRC / "settings.example-with-hooks.json").read_text(encoding="utf-8")
     text = text.replace("<python-exe>", PY).replace("<claude-home>", home.as_posix())

@@ -59,7 +59,8 @@ def test_malformed_settings_report_unknown_and_preserve_both_files(tmp_path: Pat
     status = _switch(project, "status")
     assert status.returncode == 0, status.stdout + status.stderr
     assert "Before: unknown (invalid settings)" in status.stdout
-    assert "settings.local.json.bak" in status.stdout
+    # Windows PowerShell wraps Write-Warning even in the middle of a long path.
+    assert "settings.local.json.bak" in "".join(status.stdout.splitlines())
     assert "private-value" not in status.stdout + status.stderr
 
     switch = _switch(project, "anthropic")

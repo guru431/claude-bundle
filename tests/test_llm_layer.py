@@ -26,6 +26,13 @@ from pathlib import Path
 
 import pytest
 
+from conftest import copy_utils_tree
+
+
+@pytest.fixture()
+def cron_copy(tmp_path: Path) -> Path:
+    return copy_utils_tree(tmp_path, "llm-call.py")
+
 
 def _load_utils(bundle: Path, name: str):
     """Import the COPIED cron/hooks/utils.py, so BUNDLE_ROOT lands in tmp.

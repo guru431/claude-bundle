@@ -44,7 +44,10 @@ def test_ci_secret_guard_blocks_a_failed_scanner(tmp_path, bash, failure):
     assert "secret guard: clean" not in result.stdout
 
 
-@pytest.mark.parametrize("case", ["clean", "secret", "allow", "placeholder"])
+@pytest.mark.parametrize("case", [
+    "clean", "secret", "allow",
+    pytest.param("placeholder", marks=pytest.mark.integration),  # 1.7 s in Git Bash
+])
 def test_ci_secret_guard_keeps_the_content_verdict(tmp_path, bash, case):
     lib = tmp_path / "home-claude" / "cron" / "lib"
     lib.mkdir(parents=True)
@@ -92,7 +95,10 @@ def test_ci_shellcheck_keeps_spaces_and_newlines_in_paths(tmp_path, bash):
     assert checked == [name.encode() for name in expected], listing
 
 
-@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("preview", [
+    False,
+    pytest.param(True, marks=pytest.mark.integration),  # 1.8 s even in a serial run
+])
 def test_push_guard_blocks_a_silent_binary_scan_failure(tmp_path, bash, preview):
     script = ROOT / "home-claude" / "cron" / "git-push-all.sh"
     log = tmp_path / "guard.log"

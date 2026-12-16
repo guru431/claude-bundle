@@ -1,8 +1,8 @@
 """cron/ci-precheck.py: the local CI gate github-push.sh runs before publishing.
 
 A gate exists so that a red CI does not reach a public remote — so it must both
-catch a defect and leave a clean tree alone. Each test plants one defect in a
-scratch git repository: a gate that cannot fail is not a gate.
+catch a defect and leave a clean tree alone. Use a real repository for index
+and checkout checks, and a scratch tree for content and command checks.
 
 The autofixes are checked byte by byte: reading a file in text mode would
 "fix" a BOM or CRLF by itself.
@@ -33,8 +33,21 @@ gate = _load()
 
 
 @pytest.fixture()
-def repo(tmp_path: Path) -> Path:
-    """An empty git repository: tracked() reads git ls-files, not the disk."""
+def repo(tmp_path: Path, monkeypatch) -> Path:
+    """All fixture files are tracked. Avoid a Git process for each pattern."""
+    r = tmp_path / "repo"
+    (r / ".git").mkdir(parents=True)
+
+    def tracked(root, *patterns):
+        return sorted({path.relative_to(root).as_posix()
+                       for pattern in patterns for path in root.glob(pattern)})
+
+    monkeypatch.setattr(gate, "tracked", tracked)
+    return r
+
+
+@pytest.fixture()
+def git_repo(tmp_path: Path) -> Path:
     r = tmp_path / "repo"
     r.mkdir()
     subprocess.run(["git", "-C", str(r), "init", "-q", "--template="],
@@ -46,7 +59,6 @@ def add(repo: Path, rel: str, data: bytes) -> Path:
     path = repo / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
-    subprocess.run(["git", "-C", str(repo), "add", rel], check=True, capture_output=True)
     return path
 
 
@@ -92,10 +104,14 @@ def test_a_lone_carriage_return_is_data_not_a_line_ending(repo: Path):
     assert gate.check_encodings(repo).status == "ok"
 
 
-def test_untracked_files_are_ignored(repo: Path):
+def test_untracked_files_are_ignored(git_repo: Path):
     """Only what is under version control is published."""
-    (repo / "loose.sh").write_bytes(BOM + b"#!/bin/bash\n")
-    assert gate.fix_sh_bom(repo) == []
+    data = BOM + b"#!/bin/bash\n"
+    loose = add(git_repo, "loose.sh", data)
+    add(git_repo, "tracked.sh", data)
+    subprocess.run(["git", "-C", str(git_repo), "add", "tracked.sh"], check=True)
+    assert gate.fix_sh_bom(git_repo) == ["tracked.sh"]
+    assert loose.read_bytes() == data
 
 
 # --- checks -------------------------------------------------------------------
@@ -377,14 +393,17 @@ def fewer_spawns(monkeypatch):
     monkeypatch.setattr(gate, "project_contract", lambda _repo: {"suites": [], "errors": []})
 
 
-def test_a_clean_repo_exits_0(repo: Path, monkeypatch, fewer_spawns):
-    add(repo, "ok.py", b"value = 1\n")
-    monkeypatch.setattr(sys, "argv", ["ci-precheck.py", str(repo)])
+def test_a_clean_repo_exits_0(git_repo: Path, monkeypatch, fewer_spawns):
+    add(git_repo, "ok.py", b"value = 1\n")
+    subprocess.run(["git", "-C", str(git_repo), "add", "ok.py"], check=True)
+    monkeypatch.setattr(sys, "argv", ["ci-precheck.py", str(git_repo)])
     assert gate.main() == 0
 
 
-def test_publication_gate_checks_checkout_before_and_after_checks(repo: Path, monkeypatch):
+def test_publication_gate_checks_checkout_before_and_after_checks(git_repo: Path, monkeypatch):
+    repo = git_repo
     path = add(repo, "ok.py", b"value = 1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "ok.py"], check=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c",
                     "user.email=test@example.com", "commit", "-qm", "initial"], check=True)
     sha = gate.git(repo, "rev-parse", "HEAD").strip()

@@ -14,9 +14,12 @@ from pathlib import Path
 
 import pytest
 
+from conftest import copy_utils_tree
+
 
 @pytest.fixture()
-def utils(cron_copy, monkeypatch):
+def utils(tmp_path, monkeypatch):
+    cron_copy = copy_utils_tree(tmp_path)
     spec = importlib.util.spec_from_file_location(
         "utils_backlog", cron_copy / "cron" / "hooks" / "utils.py")
     module = importlib.util.module_from_spec(spec)

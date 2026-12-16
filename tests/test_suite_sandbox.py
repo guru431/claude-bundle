@@ -10,6 +10,7 @@ under a copy of the conftest this suite runs under.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -77,6 +78,40 @@ def test_cron_copy_excludes_runtime_and_keeps_source_isolated(tmp_path, monkeypa
                   if p.is_file()) == ["hooks/code.py"]
     (copied / "hooks" / "code.py").write_text("changed", encoding="utf-8")
     assert (source / "hooks" / "code.py").read_text(encoding="utf-8") == "original"
+
+
+def test_cron_copies_recheck_utils_even_after_a_same_size_edit(tmp_path, monkeypatch):
+    import conftest
+
+    source = tmp_path / "source"
+    (source / "hooks").mkdir(parents=True)
+    (source / "hooks" / "utils.py").write_text("value = 1", encoding="utf-8")
+    monkeypatch.setattr(conftest, "CRON_SRC", source)
+    for value in (1, 2):
+        root = tmp_path / str(value)
+        conftest.copy_cron_tree(root)
+        script = root / "cron" / "hooks" / "utils.py"
+        if value == 2:
+            stamp = script.stat().st_mtime_ns
+            script.write_text("value = 2", encoding="utf-8")
+            os.utime(script, ns=(stamp, stamp))
+        spec = importlib.util.spec_from_file_location("copied_utils", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert module.value == value
+        assert Path(module.__file__) == script
+
+
+def test_git_bash_tools_are_available_from_a_plain_windows_path(tmp_path, monkeypatch):
+    import conftest
+
+    tools = tmp_path / "Git" / "usr" / "bin"
+    tools.mkdir(parents=True)
+    (tools / "grep.exe").touch()
+    monkeypatch.setattr(conftest, "find_bash", lambda: str(tools / "bash.exe"))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    conftest._add_bash_tools(monkeypatch)
+    assert os.get_exec_path() == [str(tools), str(tmp_path)]
 
 
 def test_what_collection_imports_resolves_into_the_sandbox():

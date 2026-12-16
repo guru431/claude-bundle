@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import copy_cron_tree
+
 ROOT = Path(__file__).resolve().parent.parent
 CRON_SRC = ROOT / "home-claude" / "cron"
 EXAMPLES = ROOT / "docs" / "examples"
@@ -135,7 +137,7 @@ def test_the_demo_prints_the_example_and_leaves_its_install_alone(short_tmp_path
 
 def test_the_demo_outside_a_checkout_says_where_to_run_it_and_writes_nothing(tmp_path: Path):
     deploy = tmp_path / ".claude"            # what an installer places: no docs/
-    shutil.copytree(CRON_SRC, deploy / "cron", ignore=_RUNTIME)
+    copy_cron_tree(deploy)
     (deploy / "wiki").mkdir()
     before = _snapshot(deploy)
     script = deploy / "cron" / "wiki" / "wiki-pipeline.py"

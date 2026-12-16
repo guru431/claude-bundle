@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import atexit
 import functools
+import importlib.util
 import os
+import py_compile
 import runpy
 import shutil
 import subprocess
@@ -139,6 +141,8 @@ def pytest_configure(config):
     config.add_cleanup(lambda: shutil.rmtree(home, ignore_errors=True))
     config.add_cleanup(mp.undo)          # cleanups run last-in first-out
     _neutralise(mp, home)
+    if os.name == "nt":
+        _add_bash_tools(mp)
     _drop_exit_summaries(config, mp)
 
 
@@ -182,8 +186,8 @@ def cron_copy(tmp_path: Path) -> Path:
 
     Without `logs/` and `state/`: they hold what a pipeline run from this
     checkout left behind, and a `state/depleted.json` from last night changes
-    which providers the copied utils believes are out of service. Bytecode
-    caches are regenerated only for imported modules, not copied per test.
+    which providers the copied utils believes are out of service. Never
+    copy bytecode from the checkout.
     """
     copy_cron_tree(tmp_path)
     return tmp_path
@@ -198,6 +202,27 @@ def _write_cron_copy(source: str, destination: str) -> None:
     Path(destination).write_bytes(_cron_source_bytes(source))
 
 
+@functools.lru_cache(maxsize=1)
+def _utils_bytecode(source: Path) -> bytes:
+    """Compile the largest shared module once per worker, without importing it."""
+    with tempfile.TemporaryDirectory() as work:
+        cache = Path(work) / "utils.pyc"
+        py_compile.compile(str(source), cfile=str(cache), doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        return cache.read_bytes()
+
+
+def _seed_utils_cache(bundle: Path) -> None:
+    # Hundreds of fresh imports would each compile utils.py. Python checks the
+    # copied source hash and still executes the module in each test's own tree.
+    source = CRON_SRC / "hooks" / "utils.py"
+    if source.is_file() and not sys.pycache_prefix and not sys.dont_write_bytecode:
+        target = bundle / "cron" / "hooks" / "utils.py"
+        cache = Path(importlib.util.cache_from_source(str(target)))
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_bytes(_utils_bytecode(source))
+
+
 def copy_cron_tree(bundle: Path) -> None:
     """Copy the shipped code into a writable, isolated test tree."""
     # Windows tests need independent files, but neither source timestamps nor
@@ -205,6 +230,18 @@ def copy_cron_tree(bundle: Path) -> None:
     copy_file = _write_cron_copy if os.name == "nt" else shutil.copy2
     shutil.copytree(CRON_SRC, bundle / "cron", copy_function=copy_file,
                     ignore=shutil.ignore_patterns("__pycache__", "logs", "state"))
+    _seed_utils_cache(bundle)
+
+
+def copy_utils_tree(bundle: Path, *extra: str) -> Path:
+    """For unit tests, copy utils and its Python libraries plus named entry points."""
+    libraries = (path.relative_to(CRON_SRC) for path in (CRON_SRC / "lib").glob("*.py"))
+    for rel in ("hooks/utils.py", *libraries, *extra):
+        target = bundle / "cron" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _write_cron_copy(str(CRON_SRC / rel), str(target))
+    _seed_utils_cache(bundle)
+    return bundle
 
 
 @pytest.fixture()
@@ -264,6 +301,15 @@ def find_bash() -> str | None:
     candidates += [r"C:\Program Files\Git\usr\bin\bash.exe",
                    r"C:\Program Files\Git\bin\bash.exe"]
     return next((c for c in candidates if Path(c).is_file()), None)
+
+
+def _add_bash_tools(mp: pytest.MonkeyPatch) -> None:
+    """Git's usr/bin/bash.exe inherits PATH unchanged in a Windows shell."""
+    found = find_bash()
+    if found:
+        tools = Path(found).parent
+        if (tools / "grep.exe").is_file() and str(tools) not in os.get_exec_path():
+            mp.setenv("PATH", str(tools), prepend=os.pathsep)
 
 
 @pytest.fixture(scope="session")

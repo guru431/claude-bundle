@@ -15,15 +15,11 @@ from __future__ import annotations
 import importlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).resolve().parent.parent
-CRON_SRC = ROOT / "home-claude" / "cron"
 
 # A date safely in the past, so nothing depends on the real clock: flush clamps
 # a draft's day to today, and a past day is never clamped.
@@ -31,10 +27,9 @@ SESSION_DAY = "2020-05-04"
 
 
 @pytest.fixture()
-def bundle(tmp_path: Path) -> Path:
-    shutil.copytree(CRON_SRC, tmp_path / "cron")
-    (tmp_path / "wiki" / "daily" / ".pending").mkdir(parents=True)
-    return tmp_path
+def bundle(cron_copy: Path) -> Path:
+    (cron_copy / "wiki" / "daily" / ".pending").mkdir(parents=True)
+    return cron_copy
 
 
 def _utils(bundle: Path, monkeypatch):

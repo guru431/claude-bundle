@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import copy_utils_tree
+
 ROOT = Path(__file__).resolve().parent.parent
 CRON = ROOT / "home-claude" / "cron"
 HOOKS = CRON / "hooks"
@@ -40,8 +42,9 @@ def _import_utils(monkeypatch, bundle_root: Path):
 
 
 @pytest.fixture()
-def bundle_tree(cron_copy: Path) -> Path:
-    return cron_copy
+def bundle_tree(tmp_path: Path) -> Path:
+    return copy_utils_tree(tmp_path, "hooks/untrusted.py", "runs.py",
+                           "wiki/wiki-flush-sessions.py", "prompts/wiki-flush-sessions.md")
 
 
 def test_source_hash_detects_changes_after_the_first_chunk(bundle_tree, monkeypatch):

@@ -17,15 +17,15 @@ from pathlib import Path
 
 import pytest
 
+from conftest import copy_cron_tree
+
 ROOT = Path(__file__).resolve().parent.parent
 HOME_SRC = ROOT / "home-claude"
-CRON_SRC = HOME_SRC / "cron"
 
 
 def _bundle(tmp_path: Path, env_lines: str = "") -> Path:
     bundle = tmp_path / "bundle"
-    shutil.copytree(CRON_SRC, bundle / "cron",
-                    ignore=shutil.ignore_patterns("__pycache__", "logs", "state"))
+    copy_cron_tree(bundle)
     (bundle / "wiki").mkdir()
     if env_lines:
         (bundle / ".env").write_text(env_lines, encoding="utf-8")
@@ -51,7 +51,7 @@ def test_settings_an_upgrade_left_behind_are_named_and_a_clean_env_has_none(tmp_
 
     # The same list, read in-process from a tree with no .env: nothing to say.
     clean = tmp_path / "clean"
-    shutil.copytree(CRON_SRC, clean / "cron", ignore=shutil.ignore_patterns("__pycache__"))
+    copy_cron_tree(clean)
     monkeypatch.syspath_prepend(str(clean / "cron" / "hooks"))
     monkeypatch.delitem(sys.modules, "utils", raising=False)
     import utils
@@ -104,8 +104,8 @@ def test_the_doctor_advises_on_old_wiring_without_failing_it(tmp_path):
 
     # The example as shipped is the recommendation, so it draws no advice at all.
     home = tmp_path / "claude-home"
-    for part in ("hooks", "cron"):
-        shutil.copytree(HOME_SRC / part, home / part, ignore=shutil.ignore_patterns("__pycache__"))
+    copy_cron_tree(home)
+    shutil.copytree(HOME_SRC / "hooks", home / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
     text = (HOME_SRC / "settings.example-with-hooks.json").read_text(encoding="utf-8")
     (home / "settings.json").write_text(
         text.replace("<python-exe>", py).replace("<claude-home>", home.as_posix()), encoding="utf-8")

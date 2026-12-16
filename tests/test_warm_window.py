@@ -13,12 +13,29 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from conftest import CRON_SRC
+
 
 def _stub(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8", newline="\n")
     path.chmod(0o755)
 
 
+def test_drop_routing_env_keeps_only_the_subscription_route(bash: str):
+    """Run the shipped function without starting the task or the ledger."""
+    script = (CRON_SRC / "claude-warm-window.sh").read_text(encoding="utf-8")
+    start = script.index("drop_routing_env() {")
+    function = script[start:script.index("\n}", start) + 2]
+    env = dict(os.environ, ANTHROPIC_DEFAULT_HAIKU_MODEL="override", ANTHROPIC_API_KEY="test",
+               CLAUDECODE="1", CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_CODE_OAUTH_TOKEN="test")
+    result = subprocess.run([bash, "-c", function + "\ndrop_routing_env && compgen -e"],
+                            capture_output=True, text=True, env=env, timeout=10, check=True)
+    _check_names(set(result.stdout.splitlines()))
+
+
+@pytest.mark.integration  # The full Git Bash task and ledger took 2.8–5.7 s on Windows.
 def test_the_ping_reaches_the_cli_without_routing_or_nesting_variables(cron_copy: Path,
                                                                        tmp_path: Path, bash: str):
     """Five ANTHROPIC_* names were unset by hand, so the rest reached the CLI —
@@ -44,6 +61,10 @@ def test_the_ping_reaches_the_cli_without_routing_or_nesting_variables(cron_copy
 
     names = {line.split("=", 1)[0] for line in record.read_text(encoding="utf-8").splitlines()
              if "=" in line}
+    _check_names(names)
+
+
+def _check_names(names: set[str]) -> None:
     assert not sorted(n for n in names if n.startswith("ANTHROPIC_")), sorted(names)
     assert "CLAUDECODE" not in names and "CLAUDE_CODE_ENTRYPOINT" not in names
     assert "CLAUDE_CODE_OAUTH_TOKEN" in names, "the subscription's own token was taken away"

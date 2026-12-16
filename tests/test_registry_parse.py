@@ -146,29 +146,21 @@ extra_top_level: after-the-list
 """
 
 
-def test_shipped_registry_reads_the_same_in_powershell(tmp_path: Path):
-    dump, = ps_dump([REGISTRY], tmp_path)
-    diffs = differences(dump, REGISTRY.read_text(encoding="utf-8"))
-    assert not diffs, "sync-tasks.ps1 would register a different registry:\n  " + "\n  ".join(diffs)
-
-
-def test_every_subset_construct_reads_the_same(tmp_path: Path):
-    fixture = tmp_path / "subset.yaml"
-    fixture.write_text(SUBSET_FIXTURE, encoding="utf-8")
-    dump, = ps_dump([fixture], tmp_path)
-    diffs = differences(dump, SUBSET_FIXTURE)
-    assert not diffs, "the subset parser disagrees with YAML:\n  " + "\n  ".join(diffs)
-
-
-def test_the_comparison_catches_a_block_scalar(tmp_path: Path, capsys):
-    """The F29 construct itself, through the same `--ps-parsed` path the
-    self-test takes. If this passes silently, the two tests above prove nothing."""
+def test_powershell_matches_yaml_and_detects_a_block_scalar(tmp_path: Path, capsys):
+    """Run the shipped registry, the supported subset and a known mismatch
+    through the same PowerShell process. Only the block scalar should differ."""
+    subset = tmp_path / "subset.yaml"
+    subset.write_text(SUBSET_FIXTURE, encoding="utf-8")
     text = SUBSET_FIXTURE.replace(
         "    description: \"double-quoted\"\n",
         "    description: >-\n      folded over\n      two lines\n")
     fixture = tmp_path / "folded.yaml"
     fixture.write_text(text, encoding="utf-8")
-    dump, = ps_dump([fixture], tmp_path)
+    shipped, supported, dump = ps_dump([REGISTRY, subset, fixture], tmp_path)
+    diffs = differences(shipped, REGISTRY.read_text(encoding="utf-8"))
+    assert not diffs, "sync-tasks.ps1 would register a different registry:\n  " + "\n  ".join(diffs)
+    diffs = differences(supported, SUBSET_FIXTURE)
+    assert not diffs, "the subset parser disagrees with YAML:\n  " + "\n  ".join(diffs)
     assert check_registry.check(fixture, dump) == 1
     out = capsys.readouterr().out
     assert "Words.description: YAML reads 'folded over two lines', sync-tasks.ps1 reads '>-'" in out, out

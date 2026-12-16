@@ -132,7 +132,9 @@ committed, and all its values are empty.
   An explicit `-n N`, `-n logical` or `PYTEST_XDIST_AUTO_NUM_WORKERS` retains
   xdist's own behavior; serial runs and other platforms are unchanged. Hook
   fixtures use `cron_copy` to leave checkout logs, state and bytecode caches
-  out of each isolated copy.
+  out of each isolated copy. Each worker compiles `utils.py` once and gives
+  each copy its own hash-checked bytecode. Imports still execute the module
+  against the test's own files and environment.
 - **The suite leaves the checkout as it found it.** `tests/conftest.py`
   sandboxes every run, and a run that created, changed or deleted anything
   under `home-claude/cron/logs`, `home-claude/cron/state`, `home-claude/wiki` or
@@ -144,7 +146,8 @@ committed, and all its values are empty.
   takes it from the one `bash` fixture in `tests/conftest.py`, which FAILS on
   Windows when no Git Bash is found (`System32\bash.exe`, the WSL launcher, does
   not count): a skip would leave the shell half of a Windows-first bundle
-  unverified on Windows.
+  unverified on Windows. When Git's `usr/bin/bash.exe` is selected, the test
+  session adds its tools to PATH so a plain PowerShell launch works too.
 - **Hooks** — `tests/test_hooks.py` drives every hook in the fast suite;
   `self-test.ps1` runs its own two-payload version on Windows. Against a
   deployment's real wiring: `python ~/.claude/cron/bundle-status.py --hooks --smoke`.

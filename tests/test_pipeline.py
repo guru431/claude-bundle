@@ -793,8 +793,14 @@ def test_compile_honours_skip_projects(bundle: Path):
         f"the denied section was not reported:\n{r.stdout}"
     assert not (bundle / "wiki" / "projects" / "myproject").exists(), \
         "a denied project got a wiki namespace"
+    state = bundle / "wiki" / ".processed.json"
+    if state.exists():
+        compile_state = json.loads(state.read_text(encoding="utf-8")).get("compile_sessions", {})
+        assert not compile_state.get("compiled_dailies")
+        assert not compile_state.get("compiled_pairs")
 
 
+@pytest.mark.integration  # Four compiler processes across a policy change take >1 s on Windows.
 def test_a_held_back_section_is_compiled_once_the_policy_allows_it(bundle: Path):
     """A denied section was left unmarked, but its daily was marked compiled all
     the same, so no later run opened that daily again: relaxing the policy
@@ -948,6 +954,7 @@ def test_wiki_pipeline_runs_phases_in_order(bundle: Path, tmp_path: Path):
     assert "all phases OK" in r.stdout
 
 
+@pytest.mark.integration  # All three child phases together take >1 s on Windows.
 def test_the_last_preview_night_announces_what_the_first_real_one_sends(bundle: Path,
                                                                        monkeypatch):
     """A dated dry_run_until window ends by itself, so the first night that ships
@@ -1001,6 +1008,9 @@ def test_the_preview_notice_reads_each_phase_once(bundle: Path, monkeypatch):
     assert "LAST" not in notice
     assert "4000 chars" in notice and "2 call(s)" in notice and "800 chars" in notice
     assert "alpha, beta" in notice
+    last = pipe.preview_notice(pipe.read_summaries(0), last_night=True)
+    assert "LAST preview night" in last and "4000 chars" in last and "alpha, beta" in last
+    assert "Provider:" in last and "WIKI_ALLOW_OFFBOX=" in last
 
 
 def test_gen_scheduler_skips_windows_only_task(tmp_path: Path):

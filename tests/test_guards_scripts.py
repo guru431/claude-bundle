@@ -48,12 +48,13 @@ def repo(tmp_path: Path) -> Path:
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc",
                                                       "logs", "state", ".env",
                                                       "bundle.local.yaml"))
-    for rel in ("README.md", "INSTALL.md", "CLAUDE.md", "AGENTS.md",
+    for rel in ("README.md", "README.ru.md", "INSTALL.md", "CLAUDE.md", "AGENTS.md",
                 "AGENT-INSTRUCTIONS.md", "CHANGELOG.md", "pytest.ini",
                 "requirements.txt", "requirements-dev.txt"):
         src = ROOT / rel
         if src.is_file():
             shutil.copy2(src, dest / rel)
+    (dest / "tests").mkdir()  # The layout guard checks the root tests/ separately from cron/tests/.
     (dest / ".githooks").mkdir(exist_ok=True)
     for f in (ROOT / ".githooks").glob("*"):
         if f.is_file():
@@ -396,6 +397,17 @@ def test_env_ref_check_table_catches_an_edited_cell(repo: Path):
     assert "config-reference.md" in r.stdout
 
 
+@pytest.mark.parametrize("rel", ["README.md", "README.ru.md", "docs/maintaining.md"])
+def test_doc_counts_catches_a_missing_top_level_directory(repo: Path, rel):
+    doc = repo / rel
+    lines = doc.read_text(encoding="utf-8").splitlines()
+    lines.remove(next(line for line in lines if line.startswith("├── tests/")))
+    doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    r = _run_guard("check-doc-counts.py", repo)
+    assert r.returncode == 1, r.stdout
+    assert rel in r.stdout and "tests/" in r.stdout
+
+
 def test_doc_counts_catches_a_task_count_that_drifted(repo: Path):
     pytest.importorskip("yaml")
     reg = repo / "home-claude" / "cron" / "registry.yaml"
@@ -452,7 +464,7 @@ def test_doc_counts_catches_a_shipped_file_the_docs_do_not_count(repo: Path, rel
     target.write_text(content, encoding="utf-8")
     r = _run_guard("check-doc-counts.py", repo)
     assert r.returncode == 1, f"a new {what} file left the docs' count unchecked:\n{r.stdout}"
-    assert what in r.stdout
+    assert any("docs/maintaining.md:" in line and what in line for line in r.stdout.splitlines()), r.stdout
 
 
 def test_doc_counts_does_not_count_a_compatibility_shim_as_a_hook(repo: Path):
@@ -476,13 +488,16 @@ def test_agents_sync_compares_the_mcp_section(repo: Path):
     assert "Declaring MCP servers" in r.stdout
 
 
-def test_agents_sync_holds_the_prose_list_of_universal_sections(repo: Path):
+@pytest.mark.parametrize("rel, heading", [
+    ("home-claude/CLAUDE.md", "Codex CLI coexistence"),
+    ("docs/maintaining.md", "What lives where"),
+])
+def test_agents_sync_holds_the_prose_list_of_universal_sections(repo: Path, rel, heading):
     """The payload told users six blocks were universal while REQUIRED had nine."""
-    claude = repo / "home-claude" / "CLAUDE.md"
-    text = claude.read_text(encoding="utf-8")
-    assert "Declaring MCP servers, Coding Discipline" in " ".join(text.split())
-    claude.write_text(text.replace("Declaring MCP servers, Coding", "Coding"),
-                      encoding="utf-8")
+    doc = repo / rel
+    text = doc.read_text(encoding="utf-8")
+    assert "Declaring MCP servers, " in text
+    doc.write_text(text.replace("Declaring MCP servers, ", ""), encoding="utf-8")
     r = _run_guard("check-agents-sync.py", repo)
     assert r.returncode == 1, f"a shortened universal list went unnoticed:\n{r.stdout}"
-    assert "Codex CLI coexistence" in r.stdout
+    assert rel in r.stdout and heading in r.stdout and "Declaring MCP servers" in r.stdout

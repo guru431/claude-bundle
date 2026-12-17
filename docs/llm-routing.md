@@ -77,7 +77,7 @@ WIKI_LLM_PROVIDER env var:
   "deepseek"  →  DeepSeek V4-Flash  →  None
   "opencode"  →  OpenCode Go (mimo-v2.5-pro)  →  None
   "deepinfra" →  DeepInfra (deepseek-ai/DeepSeek-V3.1)  →  None
-  "local"     →  your own OpenAI-compatible server  →  None  [nothing leaves the box]
+  "local"     →  your own OpenAI-compatible server  →  None  [loopback by default]
   "claude"    →  claude CLI (sonnet)  →  None  [opt-in only]
   "mock"      →  canned text from $WIKI_LLM_MOCK_RESPONSE  →  "[]"  [tests/CI]
   anything else  →  REFUSED, nothing is sent (see "A name that isn't one" below)
@@ -176,8 +176,8 @@ nights until the source is quarantined.
 | `deepinfra` | `DEEPINFRA_KEY` | `https://api.deepinfra.com/v1/openai` (`DEEPINFRA_BASE_URL`) | `deepseek-ai/DeepSeek-V3.1` | `DEEPINFRA_MODEL` |
 | `local` | `LOCAL_LLM_KEY` (optional) | `http://localhost:11434/v1` (`LOCAL_LLM_BASE_URL`) | *(none — must be set)* | `LOCAL_LLM_MODEL` |
 
-Every row is served by one adapter, `_llm_openai_compat()`, because all
-three speak the same OpenAI-compatible `/chat/completions`. It used to be
+Every row uses the same `_llm_openai_compat()` adapter for the
+OpenAI-compatible `/chat/completions` endpoint. It used to be
 a function per provider, and the 402/429/529 contract drifted between the
 copies. To add a provider for cron use: add a row to `PROVIDERS`, add the
 key name to `config/llm-providers.example.env`, and add a row here — no

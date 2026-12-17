@@ -483,23 +483,17 @@ if (-not (Test-Path $manifestDst)) {
 notepad $manifestDst
 ```
 
-**Set `dry_run_until` while you are in there.** `install.ps1` writes
-`dry_run_until: <today + 7>` into the manifest it creates; on this manual path
-nothing does, so the first night ships everything from the last 48 hours to
-your provider before you have read a single preview. Add the line yourself:
+**Set `dry_run_until` in a new manual installation.** The installers set
+this to seven days from today in a new manifest. Use that date in
+`YYYY-MM-DD` format. Without a preview the first run can send eligible
+sessions from the last 48 hours to your provider. Use `dry_run_until: confirm`
+to keep previewing until you choose a date. Keep existing choices on reinstall.
 
-```yaml
-dry_run_until: 2026-09-11   # today + 7. Every phase previews only until then.
-```
-
-While the window is open every phase collects its sources, prints what it WOULD
-send (with a character/token estimate) and writes nothing — no LLM call, no
-state, no ledger row. It expires by itself, which is the point: a flag you have
-to remember to remove is a flag that stays on for a year. On its last night
-`ClaudeWikiPipeline` sends one Telegram summary of what the preview would have
-sent (projects, size, provider), so the day it ends does not pass unnoticed.
-Prefer to decide the day yourself? `dry_run_until: confirm` keeps the preview
-on until you replace it with a date.
+During preview the wiki phases collect sources and report estimated characters
+and tokens without calling the model, writing pages or advancing processing
+markers. The pipeline still writes logs and can send [configured alerts](docs/cron-architecture.md#alerts).
+On the last night before a date expires it announces the projects, size
+and provider. The next run can send inputs to the model.
 
 It lives next to `.env` and is **reinstall-safe** — unlike editing
 `cron/hooks/utils.py`, a later reinstall won't wipe it:
@@ -653,8 +647,8 @@ from a bundle checkout.
 order to check them:
 
 1. **`dry_run_until` is still in the future** (or reads `confirm`). That is the
-   point — every phase collects sources, prints what it WOULD send, and writes
-   nothing. The log says so on its first line. Delete the key in
+   point — every phase collects sources and previews what it would send
+   without updating the wiki. Check the pipeline log. Delete the key in
    `~/.claude/bundle.local.yaml` to start early; a date expires on its own,
    `confirm` only when you replace it with one.
 2. **There was nothing new.** `WIKI_BACKLOG_MAX=0` is the shipped default:

@@ -7,10 +7,10 @@ are supposed to say the SAME THING in both, and a check that only counted
 headings let the wording drift apart while staying green — which is worse than
 no check, because it reads as proof the mirrors agree.
 
-So: for each required universal heading (allowlist below), verify a matching
-`## ` heading exists in BOTH files (substring match, to tolerate the intentional
-heading-wording differences), AND that the section bodies still match once
-normalized. Normalization absorbs the differences that are known-cosmetic —
+For every REQUIRED heading, check for a matching H2 or H3 in both files.
+Match by substring to tolerate intentional differences in heading wording.
+For COMPARED sections, check that the normalized bodies still match.
+Normalization absorbs differences that are known-cosmetic —
 whitespace, list-marker style, and the tool-specific words each file must use
 for itself. Anything left is real drift. The two places prose names the
 universal set for a human (PROSE_LISTS) must name every REQUIRED section too.
@@ -30,9 +30,8 @@ AGENTS_MD = ROOT / "codex" / "AGENTS.md"
 # Substrings tolerate the intentional heading differences, e.g.
 # "(Windows + VS Code + Git Bash)" vs "(Windows + Git Bash)".
 #
-# THIS list is the universal set; home-claude/CLAUDE.md § Codex CLI coexistence
-# and the root CLAUDE.md's "What lives where" table name it after this, not the
-# other way round. Both prose lists used to be shorter than the code: "Error
+# This list defines the universal set. Both prose lists in PROSE_LISTS must
+# follow it. Both lists used to be shorter than the code: "Error
 # Recovery" and "File Encoding" were unchecked in either direction (H3 under
 # `## Working methodology` in CLAUDE.md, standalone H2 in AGENTS.md, while
 # sections() split on `## ` only), and "Declaring MCP servers" sat in both files
@@ -72,13 +71,10 @@ COMPARED = [
     "File Encoding",
 ]
 
-# The prose that names the universal set for a human: the payload's instruction
-# to keep ~/.codex/AGENTS.md in step, and this repo's "when changing X, also
-# touch Y" table. Both are held to REQUIRED, since both had already fallen behind
-# it once.
+# Both the shipped rules and the maintainer guide name every REQUIRED section.
 PROSE_LISTS = [
     (CLAUDE_MD, "Codex CLI coexistence"),
-    (ROOT / "CLAUDE.md", "What lives where"),
+    (ROOT / "docs" / "maintaining.md", "What lives where"),
 ]
 
 # Each file must name its own tool, its own rules file and its own home. Folding

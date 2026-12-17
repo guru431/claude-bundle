@@ -11,15 +11,15 @@ The bundle has two install profiles — figure out which one the user wants:
   claude-switch + AGENTS.md mirror (the last two are optional companions).
   = Tier 1 + Tier 2. Needs Python 3.10+, Git, and an LLM backend for the
   nightly jobs — one of: `WIKI_LLM_PROVIDER=local` (an OpenAI-compatible
-  server on loopback; **nothing leaves the machine**), a DeepSeek / OpenCode Go
+  server on loopback for local inference), a DeepSeek / OpenCode Go
   key, **or** `WIKI_LLM_PROVIDER=claude`, which needs no key (it calls the
   already signed-in `claude` CLI, spending the user's subscription). Telegram
   is optional — alerts only.
 
   Offer `local` FIRST when the user mentions privacy, confidential work, an
-  air-gapped machine, or asks what leaves the box. It was previously reachable
-  only by reading `docs/llm-routing.md`, so the safest mode was the least
-  discoverable one.
+  air-gapped machine, or asks what leaves the box. Review [routing](docs/llm-routing.md#local-only-runs)
+  and [the task matrix](docs/cron-architecture.md#data-cost--publishing-per-task)
+  with them. Alerts and Git pushes have separate settings.
 
 If the user said "lite", "minimal", "just the config", "no software", or
 just "set up Claude Code" — do **Lite** (Tier 1, but skip copying
@@ -37,8 +37,8 @@ what to install before Full is possible.
 
 > If you cloned this repo to extend it (rather than only deploy it),
 > activate the secret-guard first: `scripts/enable-guard.sh` (or `.ps1`).
-> It sets `core.hooksPath` and seeds a `.sanitize-patterns.md` reference,
-> so no private data can leak into a commit.
+> It sets `core.hooksPath` and seeds a `.sanitize-patterns.md` reference.
+> Create the [local denylist](docs/maintaining.md#sanitization) separately.
 
 ---
 
@@ -168,24 +168,21 @@ the template would blank them:
 
 Ask the user (use AskUserQuestion):
 > Which LLM provider should the wiki + cron pipeline use?
->   1) Local server (nothing leaves this machine — needs an
+>   1) Local inference (needs an
 >      OpenAI-compatible server on loopback: Ollama, llama.cpp, vLLM, LM Studio)
 >   2) DeepSeek (cheapest reliable, PAYG)
 >   3) OpenCode Go (flat subscription, more model variety)
 >   4) Claude (consumes your subscription — opt-in only)
 
-Lead with option 1 whenever the user mentions privacy, confidential work or
-an air-gapped machine. It was previously documented only in
-`docs/llm-routing.md`, which made the safest mode the least discoverable one.
-
-For options 2–3, get the key from the user and write it into
-`~/.claude/.env`. Options 1 and 4 need no key:
+For options 2–3, check for the chosen key in the target's `~/.claude/.env`
+before asking the user for it. Pin their provider choice there. Leaving
+`WIKI_LLM_PROVIDER` blank selects the [fallback chain](docs/llm-routing.md#utilspyllm_call--fallback-chain).
 - Local: `WIKI_LLM_PROVIDER=local`, plus `LOCAL_LLM_BASE_URL=http://localhost:11434/v1`
   and `LOCAL_LLM_MODEL=<the model your server serves>`. Leave
   `LOCAL_LLM_ALLOWED_HOSTS` empty for loopback only. Add `WIKI_ALLOW_OFFBOX=0`
   to block off-box providers in the API registry.
-- DeepSeek: `DEEPSEEK_KEY=sk-...`
-- OpenCode Go: `OPENCODE_GO_API_KEY=sk-...`
+- DeepSeek uses `WIKI_LLM_PROVIDER=deepseek` and `DEEPSEEK_KEY`.
+- OpenCode Go uses `WIKI_LLM_PROVIDER=opencode` and `OPENCODE_GO_API_KEY`.
 - Claude opt-in: `WIKI_LLM_PROVIDER=claude` — no key; calls the `claude`
   CLI already authenticated in Tier 1, even with `WIKI_ALLOW_OFFBOX=0`.
 
@@ -247,14 +244,13 @@ Code uses (they look like `C--Users-user-projects-myapp`). Write into
   otherwise. Keep any matching `project_map` entry on the same slug; preview
   attribution with `python "$DST/cron/knowledge-search.py" --inventory --json`.
 
-**Also write `dry_run_until: <today + 7>` into `bundle.local.yaml`.** It holds
-EVERY phase in preview mode until that date: sources are collected, what would
-be sent is printed with a token estimate, and nothing is sent, written or
-recorded. `install.ps1` does this automatically; on this path you must. It
-expires on its own, so it needs no follow-up — on its last night
-`ClaudeWikiPipeline` sends one Telegram summary of what the preview would have
-sent. If the user would rather start by hand, write `dry_run_until: confirm`:
-the preview then lasts until a date replaces it.
+**On a fresh manual install, set `dry_run_until` to seven days from today**
+in `bundle.local.yaml`, as the installers do. Preserve an existing choice.
+The [preview](INSTALL.md#the-first-week) reads sources and estimates token
+counts without calling the model. The pipeline can log and send configured
+[alerts](docs/cron-architecture.md#alerts), including a summary on the last
+preview night. The date expires automatically. For a user-controlled start,
+set `dry_run_until: confirm` until the user chooses a date.
 
 Before enabling tasks, preview what would be sent without spending a
 token: `python "$DST/cron/wiki/wiki-flush-sessions.py" --dry-run` (prints

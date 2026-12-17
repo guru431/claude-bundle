@@ -5,6 +5,11 @@ are date-headed and predate the `VERSION` file.
 
 ## [Unreleased]
 
+- Moved the repository map, related edits and generator instructions to
+  [Maintaining the bundle](docs/maintaining.md). The documentation checks
+  cover the relocated map and universal rule list, plus both README layouts.
+  Clarified provider selection, preview alerts and pre-commit checks on Windows.
+
 - Clarified that `WIKI_ALLOW_OFFBOX=0` blocks off-box API providers in the
   registry and that an explicit Claude CLI selection still runs the CLI.
   Documented the loopback setup for local inference.

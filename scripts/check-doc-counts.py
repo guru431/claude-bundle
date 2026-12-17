@@ -15,7 +15,7 @@ Checks:
                                       (registry.yaml; the privacy matrix's own
                                       Default state column is check-io-matrix.py's)
   5. LLM provider chain + default     (utils.py — the code, not its docstring)
-  6. layout blocks list every top-level directory (CLAUDE.md, README.md)
+  6. top-level directories in the README and maintainer layout blocks
   7. how many hooks, session hooks, skills and slash commands the docs say ship
                                       (the files under home-claude/ — see SHIPPED)
 
@@ -52,8 +52,7 @@ WORD_NUM = {
     "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
     "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
-    # Past fifteen too: the registry has seventeen tasks, and a number word
-    # missing from this table is not a mismatch — it is silently skipped.
+    # Include higher counts too. A missing number word silently skips a claim.
     "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
 }
 
@@ -265,48 +264,44 @@ def check_provider_chain(problems: list[str]) -> None:
                                     f"documented as '{val}', utils.py has '{code_default}'")
 
 
-def check_layout_blocks(problems: list[str]) -> None:
-    """The layout diagrams in CLAUDE.md and README.md against the real tree.
+MAINTAINING = "docs/maintaining.md"
 
-    Only first-level entries, and only the ones that exist: a diagram is a map,
-    not an inventory, and demanding every leaf be listed would make it useless.
-    But a top-level directory that is missing from the map, or one the map
-    invents, is exactly the drift that happened — CLAUDE.md's own table says
-    "New file structure section | Update the layout block in README.md AND in
-    this file", and nothing enforced it, so the block accumulated a dozen
-    missing entries while README.md stayed current.
-    """
+
+def check_layout_blocks(problems: list[str]) -> None:
+    """Check first-level entries in the maintainer map and README layouts."""
     # Tracked top-level directories, plus the two dot-directories that carry
     # the guards (they are in the diagram and they matter).
     actual = {p.name for p in ROOT.iterdir()
               if p.is_dir() and p.name in
               {"home-claude", "codex", "scripts", "config", "tests", "docs",
                ".githooks", ".github"}}
-    for rel in ("CLAUDE.md", "README.md"):
+    for rel in (MAINTAINING, "README.md", "README.ru.md"):
         path = ROOT / rel
         if not path.is_file():
-            continue
+            continue  # check_shipped_counts reports missing maps.
         text = path.read_text(encoding="utf-8")
-        # The two files draw the same tree with different roots: CLAUDE.md uses
-        # a bare `.`, README.md names the repo. Both are the map this checks.
+        # The maintainer map uses a bare dot. Both READMEs name the repo.
         blocks = re.findall(r"(?ms)^```\n((?:\.|claude-bundle/)\n.*?)^```", text)
         if not blocks:
             problems.append(f"{rel}: no layout block found (a fenced block "
-                            f"starting with a bare `.`) — the structure guard "
+                            f"starting with `.` or `claude-bundle/`) — the structure guard "
                             f"is blind on this file")
             continue
         block = max(blocks, key=len)
-        for name in sorted(actual):
-            if name not in block:
-                problems.append(f"{rel}: the layout block does not mention "
-                                f"`{name}/`, which exists in the tree")
+        # A nested cron/tests/ entry cannot stand in for the root tests/ directory.
+        listed = set(re.findall(r"^[├└]── ([^/\s]+)/", block, re.M))
+        for name in sorted(actual - listed):
+            problems.append(f"{rel}: the layout block does not mention "
+                            f"`{name}/`, which exists in the tree")
 
 
 HOME_CLAUDE = ROOT / "home-claude"
 
 # Docs that say how many hooks, skills and slash commands ship: the task docs
-# above, the two maps of the repo, and the READMEs of the directories themselves.
+# above, repo instructions, the maintainer map and the component READMEs.
 SHIPPED_DOCS = DOCS + [
+    MAINTAINING,
+    "README.ru.md",
     "CLAUDE.md",
     "AGENTS.md",
     "home-claude/hooks/README.md",

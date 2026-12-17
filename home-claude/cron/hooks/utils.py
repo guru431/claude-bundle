@@ -207,9 +207,8 @@ PROJECTS_BASE = CLAUDE_HOME / "projects"
 # overwrote. They now come from an OPTIONAL, reinstall-safe manifest at
 # <bundle>/bundle.local.yaml (next to .env; the installer copies
 # config/bundle.local.example.yaml there once and never overwrites it). The
-# in-code values stay the empty template default, so with no manifest the
-# pipeline behaves exactly as before. PyYAML is optional — without it the
-# manifest is skipped (empty defaults), never a hard failure.
+# empty defaults apply only when no policy is configured. If a manifest
+# exists, missing PyYAML makes its policy unreadable and denies all projects.
 def _load_manifest() -> tuple[dict, bool]:
     """Return (manifest, broken). broken=True means a manifest EXISTS but could
     not be honored — the caller must then deny every project rather than fall
@@ -654,7 +653,7 @@ def ideas_header(project: str) -> str:
     )
 
 
-# Credential shapes come from cron/lib/secrets.py — the ONE table shared with
+# Credential shapes come from cron/lib/secret_shapes.py — the ONE table shared with
 # cron/lib/secret-scan.sh (commit/push guard) and agents-md-sync-check's
 # public-repo gate. This module used to keep its own list, and it had already
 # fallen behind on JWTs, `ccr-…` keys and GCP `private_key_id`: a failing test

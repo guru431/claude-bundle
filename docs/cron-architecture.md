@@ -414,12 +414,11 @@ disk/resource figures). Two optional blocks widen it:
   over SSH (hostname, uptime/load, memory, disk).
 - `WIN_REMOTE_HOST` set → disk figures from that Windows host over WinRM.
 
-So enabling remote checks means **your servers' hostnames and resource
-state get sent to a third-party LLM every morning**. Both vars are empty
-by default in `config/llm-providers.example.env`; leave them empty and the
-task stays local-host-only. If even the local banner is too much, either
-disable the task or move the whole pipeline off-box-free with
-`WIKI_LLM_PROVIDER=local` (see below).
+Enabling remote checks includes **server hostnames and resource state**
+in the morning prompt to your selected provider. Both variables ship empty
+in [the template](../config/llm-providers.example.env), which limits collection
+to the local host. To keep even the local banner out of an external model,
+disable this task or set up [loopback inference](#running-llm-inference-on-this-machine).
 
 The disk verdict itself is **not** the LLM's to make: severity comes from
 a `df` threshold, and the model only writes the explanation. A depleted

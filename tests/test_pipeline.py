@@ -1692,7 +1692,7 @@ def _sent_chars(stdout: str, project: str) -> list[int]:
 def test_compiling_the_same_daily_again_changes_nothing(bundle: Path):
     """The compile markers are the only thing that makes the chain re-entrant.
 
-    `DATE@fp` and `DATE#project@fp` are what the root CLAUDE.md credits for a
+    `DATE@fp` and `DATE#project@fp` are what docs/maintaining.md credits for a
     safe re-run, and no test ran compile twice: a second run must neither call
     the provider nor touch a page, a section already compiled must be skipped
     when its daily gains another project, and an EDITED section is new text.

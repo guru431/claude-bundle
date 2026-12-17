@@ -268,7 +268,7 @@ def provider_table_vars() -> set[str]:
     They are read as `os.environ.get(p["base_url_env"])` — through a variable,
     so the literal-argument regex below cannot see them. That made all twelve
     provider variables invisible to this guard: adding a provider by following
-    the recipe in CLAUDE.md § "What lives where" produced three new names that
+    the recipe in docs/maintaining.md § "What lives where" produced new names that
     nothing then required to appear in the .env template. Parsed with `ast`
     rather than matched with another regex, because the table is data and the
     shape of that data is exactly what has to be read.

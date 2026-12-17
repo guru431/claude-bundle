@@ -21,11 +21,8 @@ pytest-timeout>=2
 # cores. CI runs the suite without it.
 pytest-xdist
 PyYAML
-# shellcheck, as a pip package, so `{ git ls-files '*.sh'; git ls-files
-# '.githooks/*'; } | xargs shellcheck --severity=warning -e SC1091 -f gcc`
-# — the CI-parity command from CLAUDE.md § Commands — actually runs on a
-# developer machine. It used to require a system install nobody had, so the
-# lint gate was CI-only and every shell finding was discovered after the push.
+# ShellCheck for the same lint command locally and in CI (CLAUDE.md § Commands).
+# A separate system install used to leave most developers without the check.
 shellcheck-py>=0.9
 # linkify-it-py — optional at runtime (md2pdf links plain-text URLs only when it
 # is installed), but `tests/test_md2pdf.py::test_a_bare_file_name_is_not_a_link`
